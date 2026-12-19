@@ -12,6 +12,7 @@ var _top: Label
 var _info: Label
 var _buttons: GridContainer
 var _tip: Label
+var _panel: PanelContainer
 var _msg: Label
 var _msg_t := 0.0
 var _mini: TextureRect
@@ -70,34 +71,44 @@ func setup(g) -> void:
 	_top = Label.new()
 	top.add_child(_top)
 
-	var bottom := PanelContainer.new()
-	bottom.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	bottom.offset_top = -196
-	root.add_child(bottom)
+	# 下は帯を作らず、地図と(選んでいる時だけの)命令の箱を小さく置く
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 14)
-	bottom.add_child(row)
+	row.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	row.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	row.add_theme_constant_override("separation", 8)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(row)
 
+	var map_box := PanelContainer.new()
+	map_box.size_flags_vertical = Control.SIZE_SHRINK_END
+	row.add_child(map_box)
 	_mini = TextureRect.new()
-	_mini.custom_minimum_size = Vector2(180, 180)
+	_mini.custom_minimum_size = Vector2(140, 140)
 	_mini.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_mini.gui_input.connect(_mini_input)
-	row.add_child(_mini)
+	map_box.add_child(_mini)
 
+	_panel = PanelContainer.new()
+	_panel.size_flags_vertical = Control.SIZE_SHRINK_END
+	_panel.visible = false
+	row.add_child(_panel)
+	var inner := HBoxContainer.new()
+	inner.add_theme_constant_override("separation", 10)
+	_panel.add_child(inner)
 	_info = Label.new()
-	_info.custom_minimum_size = Vector2(250, 0)
+	_info.custom_minimum_size = Vector2(190, 0)
 	_info.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
-	row.add_child(_info)
-
+	_info.add_theme_font_size_override("font_size", 13)
+	inner.add_child(_info)
 	var col := VBoxContainer.new()
-	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(col)
+	inner.add_child(col)
 	_buttons = GridContainer.new()
-	_buttons.columns = 5
+	_buttons.columns = 6
 	col.add_child(_buttons)
 	_tip = Label.new()
 	_tip.add_theme_color_override("font_color", Color(0.95, 0.85, 0.55))
-	_tip.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	_tip.add_theme_font_size_override("font_size", 13)
+	_tip.visible = false
 	col.add_child(_tip)
 
 	_msg = Label.new()
@@ -277,16 +288,19 @@ func _button(text: String, tip: String, action: Callable, enabled := true, art_n
 	if art_name != "":
 		b.icon = game.art.icon(art_name)
 		b.expand_icon = true
-		b.add_theme_constant_override("icon_max_width", 34)
-	b.custom_minimum_size = Vector2(138, 46)
+		b.add_theme_constant_override("icon_max_width", 24)
+	b.custom_minimum_size = Vector2(118, 34)
+	b.add_theme_font_size_override("font_size", 13)
 	b.focus_mode = Control.FOCUS_NONE
 	b.disabled = not enabled
 	b.pressed.connect(func() -> void:
 		game.sound.play("click")
 		action.call()
 		_key = "")
-	b.mouse_entered.connect(func() -> void: _tip.text = tip)
-	b.mouse_exited.connect(func() -> void: _tip.text = "")
+	b.mouse_entered.connect(func() -> void:
+		_tip.text = tip
+		_tip.visible = true)
+	b.mouse_exited.connect(func() -> void: _tip.visible = false)
 	_buttons.add_child(b)
 
 
@@ -294,7 +308,7 @@ func _rebuild_buttons() -> void:
 	for c in _buttons.get_children():
 		_buttons.remove_child(c)
 		c.queue_free()
-	_tip.text = ""
+	_tip.visible = false
 	var sim: Sim = game.sim
 	var b: Sim.Building = game.view.sel_building
 	if b != null:
@@ -403,8 +417,8 @@ func update(delta: float) -> void:
 		_info.text = t
 		key = "u%s_%s" % [str(counts.map(func(n: int) -> bool: return n > 0)), sim.can_form(sel.keys())]
 	else:
-		_info.text = "ドラッグで兵を選択。\n町の中心をクリックして農民を増やそう。" if sim.economy else "ドラッグで味方(%s)を選んで、\n右クリックで突撃せよ。" % ["青", "赤"][game.my]
 		key = "none"
+	_panel.visible = key != "none"
 	if key != _key:
 		_key = key
 		_rebuild_buttons()

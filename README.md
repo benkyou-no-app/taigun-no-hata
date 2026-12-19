@@ -2,11 +2,15 @@
 
 数千の兵がぶつかる歴史風リアルタイム戦略ゲーム(オリジナル作品)。絵・音・音楽はすべてプログラムで生成しています。
 
-## 遊び方
-1. [Godot 4.8](https://godotengine.org/download)(無料)を用意する
-2. このフォルダを指定して起動する: `Godot_v4.8-stable_win64.exe --path <このフォルダ>`
+## すぐ遊ぶ (Windows)
+1. [最新版の TaigunNoHata-Windows.zip](https://github.com/benkyou-no-app/taigun-no-hata/releases/latest/download/TaigunNoHata-Windows.zip) をダウンロード
+2. ZIPを右クリックして「すべて展開」
+3. `TaigunNoHata.exe` をダブルクリック
 
 操作とルールは [遊び方.txt](遊び方.txt) を参照。
+
+## 開発
+[Godot 4.8](https://godotengine.org/download)(無料)でこのフォルダを開く。配布版は `tools/pack.gd` で作る。
 
 ## テスト
 `Godot_v4.8-stable_win64_console.exe --headless --path <このフォルダ> -- --test`
