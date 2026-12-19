@@ -3,7 +3,7 @@
 数千の兵がぶつかる歴史風リアルタイム戦略ゲーム(オリジナル作品)。絵・音・音楽はすべてプログラムで生成しています。
 
 ## すぐ遊ぶ (Windows)
-1. [最新版の TaigunNoHata-Windows.zip](https://github.com/benkyou-no-app/taigun-no-hata/releases/latest/download/TaigunNoHata-Windows.zip) をダウンロード
+1. [TaigunNoHata-Windows.zip](https://github.com/benkyou-no-app/taigun-no-hata/raw/download/TaigunNoHata-Windows.zip) をダウンロード
 2. ZIPを右クリックして「すべて展開」
 3. `TaigunNoHata.exe` をダブルクリック
 
