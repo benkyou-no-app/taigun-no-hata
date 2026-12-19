@@ -1,0 +1,830 @@
+extends Node2D
+## メニュー、入力、ゲームの進行。
+
+const Defs := preload("res://defs.gd")
+const World := preload("res://world.gd")
+const Sim := preload("res://sim.gd")
+const Ai := preload("res://ai.gd")
+const Art := preload("res://art.gd")
+const View := preload("res://view.gd")
+const Hud := preload("res://hud.gd")
+const Sound := preload("res://sound.gd")
+const Waves := preload("res://waves.gd")
+const Net := preload("res://net.gd")
+const Lockstep := preload("res://lockstep.gd")
+
+const NET_VERSION := 2  # ルールや命令を変えたら増やす
+
+var my := 0              # 自分の陣営 (0=蒼, 1=紅)
+var online: Lockstep
+var _net_lost := false
+
+var save_path := "user://save.dat"
+
+var sim: Sim
+var ai: Ai
+var waves: Waves
+var _wall_from := Vector2i(-1, -1)
+var enemy_ai_battle: bool = false
+var art: Art
+var view: View
+var hud: Hud
+var cam: Camera2D
+var sound: Sound
+var speed := 1.0
+var paused := false
+var groups := {}
+
+var _menu: CanvasLayer
+var _acc := 0.0
+var _drag_from := Vector2.INF
+var _order_from := Vector2.INF
+var _build_type := -1
+var _attack_move := false
+var _idle_next := 0
+var _esc_at := -10000
+var _over_shown := false
+var _difficulty := 1
+var _peace := 0
+var _resources := 1
+
+
+func _ready() -> void:
+	sound = Sound.new()
+	add_child(sound)
+	art = Art.new()
+	art.build_atlas()
+	cam = Camera2D.new()
+	add_child(cam)
+	var args := OS.get_cmdline_user_args()
+	if args.has("--test") or args.has("--shot") or args.has("--nettest"):
+		var t: Node = load("res://test.gd").new()
+		t.game = self
+		add_child(t)
+	else:
+		sound.start_music()
+		show_menu()
+
+
+# ───────────── メニュー ─────────────
+
+func show_menu() -> void:
+	_end_game()
+	_menu = CanvasLayer.new()
+	add_child(_menu)
+	var bg: Node2D = load("res://menu_bg.gd").new()
+	bg.setup(art)
+	_menu.add_child(bg)
+	var root := ColorRect.new()
+	root.color = Color(0.05, 0.04, 0.02, 0.25)
+	root.theme = Hud.make_theme()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_menu.add_child(root)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(center)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	box.custom_minimum_size = Vector2(460, 0)
+	var frame := PanelContainer.new()
+	center.add_child(frame)
+	frame.add_child(box)
+	var title := Label.new()
+	title.text = "大軍の旗"
+	title.add_theme_font_size_override("font_size", 64)
+	title.add_theme_color_override("font_color", Color(0.96, 0.85, 0.5))
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_color_override("font_outline_color", Color(0.25, 0.1, 0.03))
+	title.add_theme_constant_override("outline_size", 14)
+	box.add_child(title)
+	var sub := Label.new()
+	sub.text = "数千の兵がぶつかる歴史風リアルタイム戦略"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(sub)
+	_option(box, "敵の強さ", ["やさしい", "ふつう", "つよい"], _difficulty, func(i: int) -> void: _difficulty = i)
+	_option(box, "平和時間", ["5分", "10分", "20分"], _peace, func(i: int) -> void: _peace = i)
+	_option(box, "初期資源", ["少ない", "ふつう", "多い"], _resources, func(i: int) -> void: _resources = i)
+	for item: Array in [["国づくりをして戦う", func() -> void: start_campaign()],
+			["防衛戦 (10の波をしのぐ)", func() -> void: start_defense()],
+			["つづきから (保存した戦い)", load_game],
+			["オンライン対戦 (2人)", show_lobby],
+			["大会戦 (3000人)", func() -> void: start_battle(1500)],
+			["大会戦・軽量版 (1200人)", func() -> void: start_battle(600)],
+			["終了", func() -> void: get_tree().quit()]]:
+		var b := Button.new()
+		b.text = item[0]
+		b.custom_minimum_size = Vector2(0, 40)
+		b.disabled = item[0].begins_with("つづき") and not FileAccess.file_exists(save_path)
+		b.pressed.connect(item[1])
+		box.add_child(b)
+
+
+func _option(box: VBoxContainer, label: String, items: Array, current: int, changed: Callable) -> void:
+	var row := HBoxContainer.new()
+	var l := Label.new()
+	l.text = label
+	l.custom_minimum_size = Vector2(130, 0)
+	row.add_child(l)
+	var o := OptionButton.new()
+	o.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for s: String in items:
+		o.add_item(s)
+	o.selected = current
+	o.item_selected.connect(changed)
+	row.add_child(o)
+	box.add_child(row)
+
+
+func _end_game() -> void:
+	for n: Node in [view, hud, _menu]:
+		if n != null and is_instance_valid(n):
+			n.queue_free()
+	view = null
+	hud = null
+	_menu = null
+	sim = null
+	ai = null
+	waves = null
+	_wall_from = Vector2i(-1, -1)
+	enemy_ai_battle = false
+	groups.clear()
+	paused = false
+	speed = 1.0
+	if online != null:
+		online.net.close()
+	online = null
+	my = 0
+	_net_lost = false
+	_build_type = -1
+	_attack_move = false
+	_over_shown = false
+	_drag_from = Vector2.INF
+	_order_from = Vector2.INF
+	_acc = 0.0
+
+
+func peace_seconds() -> float:
+	return [300.0, 600.0, 1200.0][_peace]
+
+
+func start_resources() -> int:
+	return [500, 1500, 5000][_resources]
+
+
+func show_lobby() -> void:
+	_end_game()
+	var lobby: CanvasLayer = load("res://lobby.gd").new()
+	lobby.game = self
+	_menu = lobby
+	add_child(lobby)
+
+
+func start_online(config: Dictionary, net: Net) -> void:
+	_end_game()
+	my = 0 if net.is_host else 1
+	sim = Sim.new()
+	if config["mode"] == 0:
+		sim.peace = config["peace"]
+		sim.setup_campaign(config["seed"], config["res"])
+		_start_view(sim.world.center(sim.world.starts[my].x, sim.world.starts[my].y), 1.0)
+	else:
+		sim.setup_battle(config["seed"], 600)
+		var side := Vector2(1, -1).normalized() * (380.0 if my == 0 else -380.0)
+		_start_view(Vector2.ONE * World.SIZE * 0.5 - side, 0.6)
+	online = Lockstep.new()
+	online.setup(sim, net, my)
+	hud.say("対戦開始！ あなたは%sです" % Defs.TEAM_NAMES[my], 6.0)
+
+
+## 命令を出す。対戦中は相手と一緒に少し後で実行する
+func issue(cmd: Array) -> int:
+	if online != null:
+		online.issue(cmd)
+		return 1
+	return sim.apply(my, cmd)
+
+
+func _ids(list: Array) -> Array:
+	return list.map(func(u: Sim.Unit) -> int: return u.id)
+
+
+func start_campaign(seed_value := -1) -> void:
+	_end_game()
+	sim = Sim.new()
+	sim.peace = peace_seconds()
+	sim.setup_campaign(seed_value if seed_value >= 0 else randi(), start_resources())
+	ai = Ai.new()
+	ai.setup(sim, 1, _difficulty)
+	_start_view(sim.world.center(sim.world.starts[0].x, sim.world.starts[0].y), 1.0)
+	hud.say("農民を働かせて国を作ろう  (F1で説明)", 6.0)
+
+
+func start_defense(seed_value := -1) -> void:
+	_end_game()
+	sim = Sim.new()
+	sim.peace = 0.0
+	sim.setup_campaign(seed_value if seed_value >= 0 else randi(), [1000, 2500, 6000][_resources])
+	waves = Waves.new()
+	waves.setup(sim, _difficulty)
+	_start_view(sim.world.center(sim.world.starts[0].x, sim.world.starts[0].y), 1.0)
+	hud.say("3分後に敵が来る。城壁 [R] と兵で町の中心を守れ！", 8.0)
+
+
+func save_game() -> void:
+	if sim == null:
+		return
+	if online != null:
+		hud.say("対戦中は保存できません", 2.0)
+		return
+	var data := {"sim": sim.to_data(), "cam": cam.position, "zoom": cam.zoom.x, "difficulty": _difficulty}
+	if ai != null:
+		data["ai"] = {"level": ai.level, "wave": ai._wave, "next": ai._next_attack,
+			"attackers": ai._attackers.filter(func(u: Sim.Unit) -> bool: return not u.dead).map(func(u: Sim.Unit) -> int: return u.id)}
+	if waves != null:
+		data["waves"] = {"level": waves.level, "wave": waves.wave, "next": waves.next_time}
+	data["battle"] = enemy_ai_battle
+	var f := FileAccess.open(save_path, FileAccess.WRITE)
+	if f == null:
+		hud.say("保存できませんでした", 2.0)
+		return
+	f.store_var(data)
+	hud.say("保存しました", 2.0)
+
+
+func load_game() -> void:
+	if online != null:
+		hud.say("対戦中は読み込めません", 2.0)
+		return
+	var f := FileAccess.open(save_path, FileAccess.READ)
+	if f == null:
+		if hud != null:
+			hud.say("保存したデータがありません", 2.0)
+		return
+	var data: Variant = f.get_var()
+	if not data is Dictionary or not data.has("sim"):
+		return
+	_end_game()
+	sim = Sim.new()
+	sim.from_data(data["sim"])
+	_difficulty = data["difficulty"]
+	if data.has("ai"):
+		var d: Dictionary = data["ai"]
+		ai = Ai.new()
+		ai.setup(sim, 1, d["level"])
+		ai._wave = d["wave"]
+		ai._next_attack = d["next"]
+		var ids := {}
+		for id: int in d["attackers"]:
+			ids[id] = true
+		ai._attackers = sim.units.filter(func(u: Sim.Unit) -> bool: return ids.has(u.id))
+	if data.has("waves"):
+		var d: Dictionary = data["waves"]
+		waves = Waves.new()
+		waves.setup(sim, d["level"])
+		waves.wave = d["wave"]
+		waves.next_time = d["next"]
+	enemy_ai_battle = data["battle"]
+	_start_view(data["cam"], data["zoom"])
+	paused = true
+	hud.say("読み込みました。Spaceで再開", 5.0)
+
+
+func start_battle(per_side: int, seed_value := -1) -> void:
+	_end_game()
+	sim = Sim.new()
+	sim.setup_battle(seed_value if seed_value >= 0 else randi(), per_side)
+	enemy_ai_battle = true
+	_start_view(Vector2.ONE * World.SIZE * 0.5, 0.6)
+	paused = seed_value < 0
+	hud.say("Spaceで開戦。青があなたの軍だ" if paused else "", 8.0)
+
+
+func _start_view(at: Vector2, zoom: float) -> void:
+	view = View.new()
+	add_child(view)
+	view.setup(sim, art, cam)
+	cam.position = at
+	cam.zoom = Vector2(zoom, zoom)
+	cam.make_current()
+	hud = Hud.new()
+	add_child(hud)
+	hud.setup(self)
+
+
+# ───────────── 進行 ─────────────
+
+func _process(delta: float) -> void:
+	if sim == null:
+		return
+	delta = minf(delta, 0.1)
+	_scroll(delta)
+	_prune_selection()
+	if online != null:
+		_online_step(delta)
+	elif not paused:
+		_acc += delta * speed
+		var n := 0
+		while _acc >= Sim.DT and n < 6:
+			sim.step()
+			if ai != null:
+				ai.update(Sim.DT)
+			if waves != null:
+				waves.update(Sim.DT)
+			if enemy_ai_battle:
+				_battle_ai()
+			_acc -= Sim.DT
+			n += 1
+		if n >= 6:
+			_acc = 0.0  # 重いときはゲームを遅くする
+	_events()
+	view.handle_events(0.0 if paused else delta * speed)
+	sim.events.clear()
+	view.alpha = online.alpha() if online != null else clampf(_acc / Sim.DT, 0.0, 1.0)
+	_update_ghost()
+	view.refresh()
+	hud.update(delta)
+	if sim.winner >= 0 and not _over_shown:
+		_over_shown = true
+		sound.play("horn")
+		hud.say("", 0.0)
+		hud.show_result(sim.winner == my)
+
+
+func _online_step(delta: float) -> void:
+	online.update(delta)
+	paused = sim.paused
+	if online.synced:
+		# 状態を入れ直したので、古い参照を捨てて地面を描き直す
+		online.synced = false
+		view.selection.clear()
+		view.sel_building = null
+		groups.clear()
+		art.update_ground(sim.world, 0, 0, World.N, World.N)
+	if online.net.state != "connected":
+		if not _net_lost and sim.winner < 0:
+			_net_lost = true
+			hud.say("相手との接続が切れました  (Escでメニュー)", 9999.0)
+	elif online.waiting > 1.0:
+		hud.say("相手を待っています…", 0.3)
+
+
+var _battle_t := 3.0
+
+func _battle_ai() -> void:
+	_battle_t -= Sim.DT
+	if _battle_t > 0.0:
+		return
+	_battle_t = 5.0
+	var mid := Vector2.ZERO
+	var n := 0
+	for u in sim.units:
+		if u.team == 0 and not u.dead:
+			mid += u.pos
+			n += 1
+	if n == 0:
+		return
+	mid /= n
+	var waiting: Array = []
+	for u in sim.units:
+		if u.team == 1 and not u.dead and u.order == Sim.IDLE and u.target == null and u.type != Defs.CANNON:
+			waiting.append(u)
+	if waiting.size() > 10:
+		sim.order_move(waiting, mid, Vector2.ZERO, true, 0)
+
+
+func _events() -> void:
+	var r := view.view_rect()
+	for e: Array in sim.events:
+		match e[0]:
+			"musket", "cannon", "boom", "clash":
+				if r.grow(300.0).has_point(e[1]):
+					sound.play(e[0], -12.0 if e[0] == "musket" or e[0] == "clash" else -4.0, 60 if e[0] == "musket" else 120)
+			"capture":
+				if e[2] != my:
+					hud.say("農民か大砲が敵に奪われた！")
+			"warn" when online == null:
+				hud.say(e[1], 5.0)
+				sound.play("horn")
+
+
+func _scroll(delta: float) -> void:
+	var dir := Vector2.ZERO
+	if Input.is_key_pressed(KEY_LEFT) or (Input.is_key_pressed(KEY_A) and view.selection.is_empty()):
+		dir.x -= 1
+	if Input.is_key_pressed(KEY_RIGHT) or Input.is_key_pressed(KEY_D):
+		dir.x += 1
+	if Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_W):
+		dir.y -= 1
+	if Input.is_key_pressed(KEY_DOWN) or (Input.is_key_pressed(KEY_S) and view.selection.is_empty()):
+		dir.y += 1
+	if DisplayServer.window_is_focused() and _drag_from == Vector2.INF:
+		var m := get_viewport().get_mouse_position()
+		var s := get_viewport_rect().size
+		if m.x >= 0 and m.y >= 0 and m.x <= s.x and m.y <= s.y:
+			if m.x < 6:
+				dir.x -= 1
+			elif m.x > s.x - 6:
+				dir.x += 1
+			if m.y < 6:
+				dir.y -= 1
+			elif m.y > s.y - 6:
+				dir.y += 1
+	cam.position += dir * 900.0 * delta / cam.zoom.x
+	cam.position = cam.position.clamp(Vector2.ZERO, Vector2.ONE * World.SIZE)
+
+
+func _prune_selection() -> void:
+	for u: Sim.Unit in view.selection.keys():
+		if u.dead or u.hidden or u.team != my:
+			view.selection.erase(u)
+	if view.sel_building != null and view.sel_building.dead:
+		view.sel_building = null
+
+
+# ───────────── 入力 ─────────────
+
+func _unhandled_input(e: InputEvent) -> void:
+	if sim == null:
+		return
+	if e is InputEventMouseButton:
+		_mouse_button(e)
+	elif e is InputEventMouseMotion:
+		var p := _to_world(e.position)
+		if _drag_from != Vector2.INF:
+			view.drag_rect = Rect2(_drag_from, p - _drag_from).abs()
+		if _order_from != Vector2.INF:
+			view.arrow = [_order_from, p]
+	elif e is InputEventKey and e.pressed and not e.echo:
+		_key(e)
+
+
+func _to_world(screen: Vector2) -> Vector2:
+	return get_canvas_transform().affine_inverse() * screen
+
+
+func _mouse_button(e: InputEventMouseButton) -> void:
+	var p := _to_world(e.position)
+	if e.button_index == MOUSE_BUTTON_WHEEL_UP and e.pressed:
+		_zoom(1.15, p)
+	elif e.button_index == MOUSE_BUTTON_WHEEL_DOWN and e.pressed:
+		_zoom(1.0 / 1.15, p)
+	elif e.button_index == MOUSE_BUTTON_LEFT:
+		if e.pressed:
+			if _build_type == Defs.WALL:
+				_wall_from = sim.world.tile_of(p)
+			elif _build_type >= 0:
+				_place(p, e.shift_pressed)
+			elif _attack_move:
+				_attack_move = false
+				issue(["move", _ids(view.selection.keys()), p, Vector2.ZERO, true, -1])
+				view.markers.append([p, 0.6, Color(1, 0.4, 0.3)])
+				sound.play("order")
+			elif e.double_click:
+				_select_same(p)
+			else:
+				_drag_from = p
+		elif _wall_from.x >= 0:
+			if _build_type == Defs.WALL:
+				place_wall(_wall_from, sim.world.tile_of(p))
+				if not e.shift_pressed:
+					_build_type = -1
+			_wall_from = Vector2i(-1, -1)
+		elif _drag_from != Vector2.INF:
+			_select(Rect2(_drag_from, p - _drag_from).abs(), e.shift_pressed)
+			_drag_from = Vector2.INF
+			view.drag_rect = Rect2()
+	elif e.button_index == MOUSE_BUTTON_RIGHT:
+		if e.pressed:
+			if _build_type >= 0 or _attack_move:
+				_build_type = -1
+				_attack_move = false
+			else:
+				_order_from = p
+		elif _order_from != Vector2.INF:
+			var facing := Vector2.ZERO
+			if _order_from.distance_to(p) > 40.0 / cam.zoom.x:
+				facing = (p - _order_from).normalized()
+			command_at(_order_from, facing)
+			_order_from = Vector2.INF
+			view.arrow = []
+
+
+func _zoom(f: float, at: Vector2) -> void:
+	var old := cam.zoom.x
+	var z := clampf(old * f, 0.3, 2.5)
+	cam.position += (at - cam.position) * (1.0 - old / z)
+	cam.zoom = Vector2(z, z)
+
+
+func unit_at(p: Vector2, team := -1) -> Sim.Unit:
+	var best: Sim.Unit = null
+	var best_d := 18.0 * 18.0
+	for u in sim.units:
+		if u.dead or u.hidden or (team >= 0 and u.team != team):
+			continue
+		var d := p.distance_squared_to(u.pos + Vector2(0, -10))
+		if d < best_d:
+			best_d = d
+			best = u
+	return best
+
+
+func building_at(p: Vector2) -> Sim.Building:
+	for b in sim.buildings:
+		if not b.dead and b.dist(p) <= 0.0:
+			return b
+	return null
+
+
+func _select(r: Rect2, add: bool) -> void:
+	if not add:
+		view.selection.clear()
+	view.sel_building = null
+	if r.size.length() < 8.0:
+		var u := unit_at(r.position, my)
+		if u != null:
+			view.selection[u] = true
+		else:
+			var b := building_at(r.position)
+			if b != null:
+				view.selection.clear()
+				view.sel_building = b
+		return
+	var hit := r.grow(6.0)
+	var soldiers: Array = []
+	var peasants: Array = []
+	for u in sim.units:
+		if u.team == my and not u.dead and not u.hidden and hit.has_point(u.pos + Vector2(0, -6)):
+			(peasants if u.type == Defs.PEASANT else soldiers).append(u)
+	# 兵がいれば農民は選ばない
+	for u: Sim.Unit in (soldiers if not soldiers.is_empty() else peasants):
+		view.selection[u] = true
+	if view.selection.is_empty():
+		var b := building_at(r.get_center())
+		if b != null:
+			view.sel_building = b
+
+
+func _select_same(p: Vector2) -> void:
+	var u := unit_at(p, my)
+	if u == null:
+		return
+	view.selection.clear()
+	view.sel_building = null
+	var r := view.view_rect()
+	for o in sim.units:
+		if o.team == my and o.type == u.type and not o.dead and not o.hidden and r.has_point(o.pos):
+			view.selection[o] = true
+
+
+## 右クリックの命令。場所にある物で意味が変わる
+func command_at(p: Vector2, facing := Vector2.ZERO) -> void:
+	var b := view.sel_building
+	if b != null:
+		if b.team == my:
+			issue(["rally", b.id, p])
+			view.markers.append([p, 0.6, Color.WHITE])
+		return
+	var list: Array = view.selection.keys()
+	if list.is_empty():
+		return
+	sound.play("order")
+	var color := Color(0.4, 1.0, 0.5)
+	var enemy := unit_at(p, 1 - my)
+	var target := building_at(p)
+	var w := sim.world
+	var t := w.tile_of(p)
+	var tile := w.tiles[w.idx(t.x, t.y)]
+	var peasants := list.filter(func(u: Sim.Unit) -> bool: return u.type == Defs.PEASANT)
+	var others := list.filter(func(u: Sim.Unit) -> bool: return u.type != Defs.PEASANT)
+	if enemy != null:
+		issue(["attack_unit", _ids(list), enemy.id])
+		color = Color(1, 0.3, 0.2)
+	elif target != null and target.team != my:
+		issue(["attack_building", _ids(others), target.id])
+		color = Color(1, 0.3, 0.2)
+	elif target != null and not peasants.is_empty():
+		issue(["work", _ids(peasants), target.id])
+		issue(["move", _ids(others), p, facing, false, -1])
+	elif target == null and not peasants.is_empty() and (tile == World.TREE or tile == World.STONE or tile == World.ORE or tile == World.FIELD):
+		issue(["gather", _ids(peasants), w.idx(t.x, t.y)])
+		issue(["move", _ids(others), p, facing, false, -1])
+		color = Color(1, 0.9, 0.3)
+	else:
+		issue(["move", _ids(list), p, facing, false, _shape_of(list)])
+		if sim.can_form(list):
+			sound.play("drum", -2.0)
+	view.markers.append([p, 0.6, color])
+
+
+var _shape := 0
+
+func _shape_of(list: Array) -> int:
+	for u: Sim.Unit in list:
+		if u.formed:
+			return _shape
+	return -1
+
+
+func form(shape: int) -> void:
+	var list: Array = view.selection.keys()
+	if not sim.can_form(list):
+		hud.say("隊列には 将校・鼓手・歩兵15人以上 が必要")
+		return
+	_shape = shape
+	var mid := Vector2.ZERO
+	var face := Vector2.ZERO
+	for u: Sim.Unit in list:
+		mid += u.pos
+		face.x += u.face
+	mid /= list.size()
+	face = Vector2(1, -1).normalized() if face.x >= 0 else Vector2(-1, 1).normalized()
+	issue(["move", _ids(list), mid, face, false, shape])
+	sound.play("drum")
+
+
+func stop(hold: bool) -> void:
+	issue(["stop", _ids(view.selection.keys()), hold])
+
+
+func begin_attack_move() -> void:
+	_attack_move = true
+	hud.say("攻撃移動: 行き先を左クリック", 2.0)
+
+
+func start_build(type: int) -> void:
+	_build_type = type
+	_attack_move = false
+	if type == Defs.MINE:
+		hud.say("鉱床(金・鉄・石炭の岩)の上に建てる", 3.0)
+
+
+func _ghost_origin(p: Vector2) -> Vector2i:
+	var d: Dictionary = Defs.BUILDINGS[_build_type]
+	var x := int(floor(p.x / World.TS - d["w"] * 0.5 + 0.5))
+	var y := int(floor(p.y / World.TS - d["h"] * 0.5 + 0.5))
+	if _build_type == Defs.MINE:
+		var t := sim.world.tile_of(p)
+		var dep := sim.world.deposit_at(t.x, t.y)
+		if dep >= 0:
+			return Vector2i(dep % World.N, dep / World.N)
+	return Vector2i(x, y)
+
+
+func _update_ghost() -> void:
+	if _build_type < 0:
+		view.ghost = {}
+		return
+	var d: Dictionary = Defs.BUILDINGS[_build_type]
+	var o := _ghost_origin(get_global_mouse_position())
+	var ok := sim.world.can_place(o.x, o.y, d["w"], d["h"])
+	if _build_type == Defs.MINE:
+		var i := sim.world.idx(clampi(o.x, 0, World.N - 1), clampi(o.y, 0, World.N - 1))
+		ok = sim.world.deposit_res.has(i) and sim.world.occupied[i] == 0
+	view.ghost = {"rect": Rect2(Vector2(o) * World.TS, Vector2(d["w"], d["h"]) * World.TS), "ok": ok}
+
+
+func _place(p: Vector2, keep: bool) -> void:
+	var o := _ghost_origin(p)
+	var d: Dictionary = Defs.BUILDINGS[_build_type]
+	var fits := sim.world.can_place(o.x, o.y, d["w"], d["h"])
+	if _build_type == Defs.MINE:
+		var i := sim.world.idx(clampi(o.x, 0, World.N - 1), clampi(o.y, 0, World.N - 1))
+		fits = sim.world.deposit_res.has(i) and sim.world.occupied[i] == 0
+	if not fits or not _affordable(d["cost"]):
+		hud.say("そこには建てられないか、資源が足りない", 2.0)
+		return
+	issue(["place", _build_type, o.x, o.y, _ids(view.selection.keys())])
+	sound.play("order")
+	if not keep:
+		_build_type = -1
+
+
+func _affordable(cost: Array) -> bool:
+	for r in 6:
+		if sim.stock[my][r] < cost[r]:
+			return false
+	return true
+
+
+func place_wall(a: Vector2i, b: Vector2i) -> int:
+	var count := issue(["wall", a, b, _ids(view.selection.keys())])
+	if count == 0:
+		hud.say("そこには建てられないか、石材が足りない", 2.0)
+	else:
+		sound.play("order")
+	return count
+
+
+func train(b: Sim.Building, type: int) -> void:
+	if Input.is_key_pressed(KEY_CTRL):
+		issue(["endless", b.id, type])
+		return
+	if not _affordable(Defs.UNITS[type]["cost"]):
+		hud.say("資源が足りない", 1.5)
+		return
+	issue(["train", b.id, type, 20 if Input.is_key_pressed(KEY_SHIFT) else 1])
+
+
+func cancel_queue(b: Sim.Building) -> void:
+	issue(["cancel", b.id])
+
+
+func leave(b: Sim.Building) -> void:
+	issue(["leave", b.id, 5])
+
+
+func research(kind: int) -> void:
+	if issue(["research", kind]) == 0:
+		hud.say("資源が足りない", 1.5)
+
+
+func _key(e: InputEventKey) -> void:
+	var k := e.keycode
+	if k >= KEY_4 and k <= KEY_9:
+		if e.ctrl_pressed:
+			groups[k] = view.selection.keys()
+		elif groups.has(k):
+			view.selection.clear()
+			view.sel_building = null
+			for u: Sim.Unit in groups[k]:
+				if not u.dead and not u.hidden and u.team == my:
+					view.selection[u] = true
+			if not view.selection.is_empty() and Input.is_key_pressed(KEY_SPACE):
+				cam.position = view.selection.keys()[0].pos
+		return
+	if not view.selection.is_empty():
+		var builder := true
+		for u: Sim.Unit in view.selection:
+			if u.type != Defs.PEASANT:
+				builder = false
+				break
+		if builder:
+			for type in range(1, Defs.BUILDINGS.size()):
+				if OS.get_keycode_string(k) == Defs.BUILDINGS[type]["key"]:
+					start_build(type)
+					return
+		match k:
+			KEY_A:
+				begin_attack_move()
+			KEY_S:
+				stop(false)
+			KEY_H:
+				stop(true)
+			KEY_1, KEY_2, KEY_3:
+				form(k - KEY_1)
+	match k:
+		KEY_SPACE:
+			if online != null:
+				issue(["pause"])
+			else:
+				paused = not paused
+				if not paused:
+					hud.say("", 0.0)
+		KEY_EQUAL, KEY_PLUS, KEY_KP_ADD, KEY_SEMICOLON:
+			speed = 1.0 if online != null else minf(3.0, speed + 0.5)
+		KEY_MINUS, KEY_KP_SUBTRACT:
+			speed = 1.0 if online != null else maxf(0.5, speed - 0.5)
+		KEY_F1:
+			hud.toggle_help()
+		KEY_F2:
+			sound.muted = not sound.muted
+		KEY_F3:
+			sound.toggle_music()
+		KEY_F5:
+			save_game()
+		KEY_F9:
+			load_game()
+		KEY_PERIOD:
+			_next_idle()
+		KEY_COMMA:
+			view.selection.clear()
+			view.sel_building = null
+			for u in sim.units:
+				if u.team == my and not u.dead and u.type != Defs.PEASANT:
+					view.selection[u] = true
+		KEY_ESCAPE:
+			if _build_type >= 0 or _attack_move:
+				_build_type = -1
+				_attack_move = false
+			elif not view.selection.is_empty() or view.sel_building != null:
+				view.selection.clear()
+				view.sel_building = null
+			elif Time.get_ticks_msec() - _esc_at < 3000 or sim.winner >= 0:
+				show_menu()
+			else:
+				_esc_at = Time.get_ticks_msec()
+				hud.say("もう一度 Esc でメニューへ (F5で保存できます)", 3.0)
+
+
+func _next_idle() -> void:
+	var idle := sim.units.filter(func(u: Sim.Unit) -> bool:
+		return u.team == my and u.type == Defs.PEASANT and u.order == Sim.IDLE and not u.hidden and not u.dead)
+	if idle.is_empty():
+		hud.say("手の空いた農民はいない", 1.5)
+		return
+	_idle_next = (_idle_next + 1) % idle.size()
+	view.selection.clear()
+	view.sel_building = null
+	view.selection[idle[_idle_next]] = true
+	cam.position = idle[_idle_next].pos
