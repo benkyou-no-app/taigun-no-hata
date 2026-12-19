@@ -111,6 +111,8 @@ func show_menu() -> void:
 			["大会戦 (3000人)", func() -> void: start_battle(1500)],
 			["大会戦・軽量版 (1200人)", func() -> void: start_battle(600)],
 			["終了", func() -> void: get_tree().quit()]]:
+		if item[0] == "終了" and OS.has_feature("web"):
+			continue
 		var b := Button.new()
 		b.text = item[0]
 		b.custom_minimum_size = Vector2(0, 40)

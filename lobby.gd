@@ -2,10 +2,11 @@ extends CanvasLayer
 ## オンライン対戦の部屋づくりと参加の画面
 
 const Net := preload("res://net.gd")
+const NetWeb := preload("res://net_web.gd")
 const Hud := preload("res://hud.gd")
 
 var game  # main.gd
-var net := Net.new()
+var net: Net = NetWeb.new() if OS.has_feature("web") else Net.new()
 
 var _status: Label
 var _code: LineEdit
@@ -46,7 +47,7 @@ func _ready() -> void:
 	_code.text_submitted.connect(func(_t: String) -> void: _join())
 	_choices.add_child(_code)
 	_button(_choices, "参加する", _join)
-	_status = _label(box, "国づくり対戦の平和時間と初期資源は、部屋を作る人のメニューの設定になります。\n打ち合わせには公開サーバー(ntfy.sh と Google の STUN)を使います。\n対戦相手には、あなたのIPアドレスが伝わります。知っている人と遊んでください。")
+	_status = _label(box, "国づくり対戦の平和時間と初期資源は、部屋を作る人のメニューの設定になります。\n打ち合わせには公開サーバー(%s と Google の STUN)を使います。\n対戦相手には、あなたのIPアドレスが伝わります。知っている人と遊んでください。" % ("broker.emqx.io" if OS.has_feature("web") else "ntfy.sh"))
 	_status.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
 	_button(box, "戻る", game.show_menu)
 
@@ -72,7 +73,9 @@ func _host(mode: int) -> void:
 	var code := Net.new_code()
 	net.host(code)
 	_choices.visible = false
-	DisplayServer.clipboard_set(code)
+	var web := OS.has_feature("web")
+	if not web:
+		DisplayServer.clipboard_set(code)  # ブラウザでは自動コピーが許されないことがある
 	var box := _status.get_parent()
 	var shown := LineEdit.new()
 	shown.text = code
@@ -81,7 +84,7 @@ func _host(mode: int) -> void:
 	shown.add_theme_font_size_override("font_size", 40)
 	box.add_child(shown)
 	box.move_child(shown, _status.get_index())
-	var hint := _label(box, "このコードを相手に伝えてください(コピー済み)")
+	var hint := _label(box, "このコードを相手に伝えてください%s\nブラウザ版はブラウザ版どうし、PC版はPC版どうしで遊べます" % ("" if web else "(コピー済み)"))
 	box.move_child(hint, _status.get_index())
 
 
