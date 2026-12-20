@@ -5,7 +5,7 @@ const Defs := preload("res://defs.gd")
 const World := preload("res://world.gd")
 
 const ATLAS_W := 1024
-const ATLAS_H := 1280
+const ATLAS_H := 1536
 const TEXEL := 2.0  # 絵の1ドット = ゲーム内2ピクセル
 
 var img: Image
@@ -202,6 +202,18 @@ func _unit(team: int, type: int, frame: int) -> void:
 			else:
 				_r(bx + 3, by + 1, 1, 7, black)
 				_r(bx + 2, by + 7, 2, 3, wood)
+		Defs.GRENADIER:
+			_r(bx - 3, by - 3, 6, 5, black)
+			_r(bx - 3, by + 1, 6, 1, Color(0.95, 0.8, 0.2))
+			_px(bx, by - 4, Color(0.9, 0.3, 0.2))
+			_r(bx - 4, by + 8, 3, 3, wood)
+			if att:
+				_r(bx + 2, by + 3, 4, 1, coat)
+				_disc(bx + 7, by + 1, 1.8, 1.8, black)
+				_px(bx + 8, by - 1, Color(1.0, 0.8, 0.2))
+			else:
+				_disc(bx + 4, by + 9, 1.8, 1.8, black)
+				_px(bx + 4, by + 7, Color(1.0, 0.8, 0.2))
 		Defs.OFFICER:
 			_r(bx - 4, by + 1, 8, 1, black)
 			_r(bx - 3, by - 1, 6, 2, black)
@@ -360,6 +372,17 @@ func _building(team: int, type: int) -> void:
 			_r(12, h - 28, 26, 24, Color(0.1, 0.06, 0.04))
 			_disc(25, h - 10, 8, 6, Color(0.95, 0.45, 0.1))
 			_disc(52, h - 12, 8, 8, Color(0.2, 0.2, 0.22))
+		Defs.MARKET:
+			_walls(6, 40, w - 12, h - 44, timber)
+			for i in 8:
+				_r(2 + i * 8 + (1 if i > 3 else 0), 22, 8, 14, roof if i % 2 == 0 else plaster)
+				_r(3 + i * 8, 36, 6, 3, roof if i % 2 == 0 else plaster)
+			_r(12, h - 20, w - 24, 4, timber.lightened(0.25))
+			for i in 4:
+				_disc(17 + i * 13, h - 23, 4, 3, [Color(0.85, 0.72, 0.3), Color(0.7, 0.25, 0.2), Color(0.35, 0.55, 0.2), Color(0.6, 0.6, 0.62)][i], 0.05)
+			_disc(w / 2.0, 12, 7, 7, Color(0.98, 0.8, 0.2))
+			_disc(w / 2.0, 12, 4, 4, Color(0.8, 0.6, 0.1))
+			_flag(w - 12, 6, team)
 		Defs.SMITHY:
 			_walls(4, 34, w - 8, h - 38, stone.darkened(0.1))
 			_roof(1, 16, w - 2, 20, roof.darkened(0.2))

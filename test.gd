@@ -148,6 +148,20 @@ func _tests() -> void:
 	var dragoon := _duel(Defs.DRAGOON, 30, Defs.PIKE, 20)
 	_check(dragoon[1] < 20, "竜騎兵は撃って戦える %s" % str(dragoon))
 
+	# 擲弾兵・市場・雨
+	var boom := _duel(Defs.GRENADIER, 30, Defs.PIKE, 30)
+	_check(boom[1] < 30, "擲弾兵は投げて戦える %s" % str(boom))
+	var shop := Sim.new()
+	shop.setup_campaign(1, 1500)
+	var market := shop.add_building(0, Defs.MARKET, shop.buildings[0].x + 6, shop.buildings[0].y, true)
+	var had: Array = shop.stock[0].duplicate()
+	_check(shop.apply(0, ["trade", market.id, Defs.WOOD, true, 1]) == 1 and shop.stock[0][Defs.WOOD] == had[Defs.WOOD] - 100 and shop.stock[0][Defs.GOLD] == had[Defs.GOLD] + 40, "市場で木材を売れる")
+	_check(shop.apply(0, ["trade", market.id, Defs.IRON, false, 1]) == 1 and shop.stock[0][Defs.IRON] == had[Defs.IRON] + 100, "市場で鉄を買える")
+	_check(shop.apply(1, ["trade", market.id, Defs.WOOD, true, 1]) == 0, "敵の市場は使えない")
+	_check(not shop.raining(), "始まりは晴れ")
+	shop.time = 200.0
+	_check(shop.raining(), "4分目は雨")
+
 	# 城壁
 	var fort := Sim.new()
 	fort.setup_campaign(1, 1500)
@@ -297,6 +311,15 @@ func _shots(dir: String) -> void:
 	game.view.sel_building = town
 	await _frames(60)
 	await _save(dir, "town.png")
+
+	# 市場・擲弾兵・雨
+	var market := sim.add_building(0, Defs.MARKET, town.x - 8, town.y + 2, true)
+	for i in 12:
+		sim.add_unit(0, Defs.GRENADIER, town.center() + Vector2(i * 22 - 130, 120))
+	sim.time = 200.0
+	game.view.sel_building = market
+	await _frames(40)
+	await _save(dir, "market_rain.png")
 
 	# マウス操作で選択して移動させる
 	game.sound.start_music()

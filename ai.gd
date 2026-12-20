@@ -200,7 +200,8 @@ func _military(count: Dictionary, army: Array, officers: int, drummers: int) -> 
 				sim.enqueue(b, Defs.OFFICER, 1)
 			if drummers < officers:
 				sim.enqueue(b, Defs.DRUMMER, 1)
-			sim.enqueue(b, Defs.MUSKET if sim.rng.randf() < 0.5 else Defs.PIKE, 4)
+			var roll := sim.rng.randf()
+			sim.enqueue(b, Defs.MUSKET if roll < 0.45 else (Defs.PIKE if roll < 0.9 else Defs.GRENADIER), 4)
 		elif b.type == Defs.STABLE:
 			sim.enqueue(b, Defs.CAVALRY if sim.rng.randf() < 0.65 else Defs.DRAGOON, 2)
 		elif b.type == Defs.FOUNDRY:

@@ -25,6 +25,8 @@ var _help: PanelContainer
 var _goals: PanelContainer
 var _goals_text: Label
 var _result: PanelContainer
+var _rain: Control
+var _was_raining := false
 var _goal_t := 0.0
 
 
@@ -64,6 +66,13 @@ func setup(g) -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
+
+	_rain = Control.new()
+	_rain.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_rain.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rain.visible = false
+	_rain.draw.connect(_draw_rain)
+	root.add_child(_rain)
 
 	var top := PanelContainer.new()
 	top.set_anchors_preset(Control.PRESET_TOP_WIDE)
@@ -145,6 +154,8 @@ F2 … 効果音   F3 … 音楽   F5 … 保存   F9 … 読み込み
 食料は風車小屋の畑、鉄と石炭は鉱床に鉱山を建てて掘る(金の鉱床もある)。
 竜騎兵は馬に乗った銃兵で、厩舎で育てる。
 兵舎で兵を大量に育てて、敵の町の中心と軍事施設をすべて壊せば勝ち。
+擲弾兵は城壁と建物に強い。市場 [U] では資源と金を交換できる。
+4分ごとに1分間の雨が降り、銃が当たりにくく大砲と擲弾の装填が遅くなる。
 食料が尽きると兵は飢え、金・鉄・石炭が尽きると銃と大砲が撃てない。
 護衛のいない農民と大砲は、敵に近づかれると奪われる。"""
 	_help.add_child(h)
@@ -330,6 +341,13 @@ func _rebuild_buttons() -> void:
 				var name: String = Defs.UPGRADES[kind]["name"]
 				_button("%s\nLv%d" % [name.get_slice(" ", 0), lv], "%s: %s" % [name, Defs.cost_text(cost)],
 					game.research.bind(kind), lv < Defs.UPGRADE_MAX)
+		if b.type == Defs.MARKET:
+			for sell in [true, false]:
+				for res: int in Defs.TRADABLE:
+					var tip := "%s100を金%dで売る" % [Defs.RES_NAMES[res], Defs.SELL_GOLD] if sell else "金%dで%s100を買う" % [Defs.BUY_GOLD, Defs.RES_NAMES[res]]
+					_button("%s %s" % [Defs.RES_NAMES[res], "を売る" if sell else "を買う"], tip + "   (Shift=5回)", game.trade.bind(b, res, sell))
+				if sell:
+					_buttons.add_child(Control.new())  # 買うボタンを次の段にそろえる
 		if b.type == Defs.MINE:
 			_button("5人出す", "鉱山から農民を出す", game.leave.bind(b))
 		return
@@ -359,11 +377,33 @@ func _rebuild_buttons() -> void:
 			_button("%s [%d]" % [names[i], i + 1], "%sを組む。隊列中は防御と命中が上がる%s" % [names[i], why], game.form.bind(i), can)
 
 
+func _draw_rain() -> void:
+	var size := _rain.size
+	var t := Time.get_ticks_msec() / 1000.0
+	var lines := PackedVector2Array()
+	for i in 260:
+		var x := fposmod(i * 173.7 - t * 160.0, size.x + 40.0)
+		var y := fposmod(i * 97.3 + t * (620.0 + i % 7 * 40.0), size.y + 40.0) - 20.0
+		lines.append(Vector2(x, y))
+		lines.append(Vector2(x - 5.0, y + 18.0))
+	_rain.draw_rect(Rect2(Vector2.ZERO, size), Color(0.1, 0.15, 0.3, 0.16))
+	_rain.draw_multiline(lines, Color(0.75, 0.83, 1.0, 0.4), 1.0)
+
+
 func update(delta: float) -> void:
 	var sim: Sim = game.sim
+	var raining := sim.raining()
+	if raining != _was_raining:
+		_was_raining = raining
+		say("雨が降ってきた。銃が当たりにくくなる" if raining else "雨が上がった", 4.0)
+	_rain.visible = raining
+	if raining:
+		_rain.queue_redraw()
 	_msg_t -= delta
 	_msg.visible = _msg_t > 0.0
 	var clock := "%02d:%02d" % [int(sim.time) / 60, int(sim.time) % 60]
+	if raining:
+		clock += " 雨"
 	if sim.economy:
 		var s: Array = sim.stock[game.my]
 		var parts: PackedStringArray = []
@@ -402,7 +442,9 @@ func update(delta: float) -> void:
 		_info.text = t
 		key = "b%d_%s_%d_%s" % [b.id, b.done, b.endless, str(sim.upgrades[game.my])]
 	elif not sel.is_empty():
-		var counts := [0, 0, 0, 0, 0, 0, 0, 0]
+		var counts: Array = []
+		counts.resize(Defs.UNIT_COUNT)
+		counts.fill(0)
 		var one: Sim.Unit = null
 		for u: Sim.Unit in sel:
 			counts[u.type] += 1

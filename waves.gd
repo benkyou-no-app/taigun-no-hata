@@ -67,6 +67,8 @@ func _spawn(target: Vector2) -> void:
 			type = Defs.CAVALRY
 		elif wave >= 6 and i % 11 == 0:
 			type = Defs.DRAGOON
+		elif wave >= 5 and i % 13 == 0:
+			type = Defs.GRENADIER
 		var p := home + Vector2((i % 20 - 10) * 22.0, (i / 20 - 4) * 22.0)
 		list.append(sim.add_unit(1, type, sim.world.nearest_open(p)))
 	if wave >= 5:

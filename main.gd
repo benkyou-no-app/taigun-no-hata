@@ -13,7 +13,7 @@ const Waves := preload("res://waves.gd")
 const Net := preload("res://net.gd")
 const Lockstep := preload("res://lockstep.gd")
 
-const NET_VERSION := 2  # ルールや命令を変えたら増やす
+const NET_VERSION := 3  # ルールや命令を変えたら増やす
 
 var my := 0              # 自分の陣営 (0=蒼, 1=紅)
 var online: Lockstep
@@ -734,6 +734,12 @@ func cancel_queue(b: Sim.Building) -> void:
 
 func leave(b: Sim.Building) -> void:
 	issue(["leave", b.id, 5])
+
+
+func trade(b: Sim.Building, res: int, sell: bool) -> void:
+	var lots := 5 if Input.is_key_pressed(KEY_SHIFT) else 1
+	if issue(["trade", b.id, res, sell, lots]) == 0:
+		hud.say("金が足りない" if not sell else "売る資源が足りない", 1.5)
 
 
 func research(kind: int) -> void:

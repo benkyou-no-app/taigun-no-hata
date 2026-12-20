@@ -257,6 +257,24 @@ func enqueue(b: Building, type: int, n: int) -> int:
 	return added
 
 
+## 市場で資源と金を交換する。できた回数を返す
+func trade(team: int, res: int, sell: bool, lots: int) -> int:
+	var done := 0
+	for i in lots:
+		var from := res if sell else Defs.GOLD
+		var need := Defs.TRADE_LOT if sell else Defs.BUY_GOLD
+		if stock[team][from] < need:
+			break
+		stock[team][from] -= need
+		stock[team][Defs.GOLD if sell else res] += Defs.SELL_GOLD if sell else Defs.TRADE_LOT
+		done += 1
+	return done
+
+
+func raining() -> bool:
+	return fmod(time, Defs.WEATHER_CYCLE) >= Defs.RAIN_FROM
+
+
 func research(team: int, kind: int) -> bool:
 	var level: int = upgrades[team][kind]
 	if level >= Defs.UPGRADE_MAX:
@@ -296,7 +314,7 @@ func order_move(list: Array, dest: Vector2, facing := Vector2.ZERO, attack := fa
 	cols = clampi(cols, 1, 80)
 	var rows := int(ceil(float(n) / cols))
 	# 前列には指揮官と槍、その後ろに銃、最後に大砲
-	const RANK: Array[int] = [5, 1, 2, 3, 6, 0, 0, 3]
+	const RANK: Array[int] = [5, 1, 2, 3, 6, 0, 0, 3, 2]
 	movers.sort_custom(func(a: Unit, b: Unit) -> bool:
 		if RANK[a.type] != RANK[b.type]:
 			return RANK[a.type] < RANK[b.type]
@@ -484,6 +502,10 @@ func apply(team: int, c: Array) -> int:
 			var b := building_by_id(c[1])
 			if b != null and b.team == team:
 				b.rally = c[2]
+		"trade":
+			var b := building_by_id(c[1])
+			if b != null and b.team == team and b.done and b.type == Defs.MARKET and c[2] in Defs.TRADABLE:
+				return trade(team, c[2], c[3], clampi(c[4], 1, 5))
 		"pause":
 			paused = not paused
 	return 0
@@ -799,7 +821,17 @@ func _shoot(u: Unit, at: Vector2, t: Unit, b: Building) -> void:
 	u.flash = 0.25
 	u.face = 1.0 if at.x >= u.pos.x else -1.0
 	var dmg: float = d["shot"] + upgrades[u.team][2] * 4.0
+	if u.type == Defs.GRENADIER:
+		if raining():
+			u.cool *= 1.4
+		_drain[u.team][Defs.IRON] += 0.2
+		_drain[u.team][Defs.COAL] += 0.4
+		balls.append({"from": u.pos, "to": at, "t": 0.0, "dur": u.pos.distance_to(at) / 300.0 + 0.2, "dmg": dmg, "team": u.team, "small": true})
+		events.append(["musket", u.pos, at - u.pos])
+		return
 	if u.type == Defs.CANNON:
+		if raining():
+			u.cool *= 1.4
 		_drain[u.team][Defs.IRON] += 3.0
 		_drain[u.team][Defs.COAL] += 4.0
 		var dur := u.pos.distance_to(at) / 520.0 + 0.1
@@ -812,6 +844,8 @@ func _shoot(u: Unit, at: Vector2, t: Unit, b: Building) -> void:
 		var chance: float = 0.85 - 0.5 * u.pos.distance_to(at) / d["range"]
 		if u.formed:
 			chance += 0.12
+		if raining():
+			chance *= 0.5
 		if rng.randf() < chance:
 			if t != null:
 				damage(t, dmg, u.team, false)
@@ -861,6 +895,11 @@ func _balls_step() -> void:
 			var at: Vector2 = ball["to"]
 			var team: int = ball["team"]
 			var c := _cell(at)
+			if ball.has("small"):
+				_grenade(at, ball["dmg"], team)
+				balls.remove_at(i)
+				i -= 1
+				continue
 			for dy in range(-1, 2):
 				for dx in range(-1, 2):
 					var k := c + dy * GRID + dx
@@ -877,6 +916,22 @@ func _balls_step() -> void:
 			events.append(["boom", at])
 			balls.remove_at(i)
 		i -= 1
+
+
+## 擲弾は狭い範囲の敵だけを傷つけ、建物と城壁によく効く
+func _grenade(at: Vector2, dmg: float, team: int) -> void:
+	var c := _cell(at)
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			var k := c + dy * GRID + dx
+			if k >= 0 and k < GRID * GRID:
+				for o: Unit in _cells[1 - team][k]:
+					if at.distance_to(o.pos) < 34.0:
+						damage(o, dmg * (1.0 - at.distance_to(o.pos) / 60.0), team, false)
+	for b in buildings:
+		if not b.dead and b.team != team and b.dist(at) < 20.0:
+			damage_building(b, dmg * 5.0, team)
+	events.append(["boom", at])
 
 
 func _dropoff(u: Unit) -> Building:
