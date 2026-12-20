@@ -12,6 +12,8 @@ var _t := 0.0
 var _wave := 0
 var _next_attack := 0.0
 var _attackers: Array = []
+var battle := false     # 大会戦: 経済はなく、突撃するだけ
+var _target_team := 0
 
 
 func setup(s: Sim, t: int, difficulty: int) -> void:
@@ -21,9 +23,54 @@ func setup(s: Sim, t: int, difficulty: int) -> void:
 	_next_attack = s.peace + [420.0, 300.0, 180.0][level]
 
 
+## 保存や、対戦の食い違い直しに使う状態
+func save() -> Dictionary:
+	return {"team": team, "level": level, "battle": battle, "t": _t, "wave": _wave, "next": _next_attack,
+		"attackers": _attackers.filter(func(u: Sim.Unit) -> bool: return not u.dead).map(func(u: Sim.Unit) -> int: return u.id)}
+
+
+func load(d: Dictionary) -> void:
+	_t = d.get("t", 0.0)
+	_wave = d["wave"]
+	_next_attack = d["next"]
+	var ids := {}
+	for id: int in d["attackers"]:
+		ids[id] = true
+	_attackers = sim.units.filter(func(u: Sim.Unit) -> bool: return ids.has(u.id))
+
+
+## 大会戦: 手の空いた兵を、いちばん近い敵の集まりへ向かわせる
+func _charge() -> void:
+	var sums := [Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO]
+	var counts := [0, 0, 0, 0]
+	var waiting: Array = []
+	for u in sim.units:
+		if u.dead:
+			continue
+		sums[u.team] += u.pos
+		counts[u.team] += 1
+		if u.team == team and u.order == Sim.IDLE and u.target == null and u.type != Defs.CANNON:
+			waiting.append(u)
+	if waiting.size() <= 10:
+		return
+	var from: Vector2 = sums[team] / counts[team]
+	var best := Vector2.INF
+	for t in sim.teams:
+		if t != team and counts[t] > 0:
+			var mid: Vector2 = sums[t] / counts[t]
+			if from.distance_squared_to(mid) < from.distance_squared_to(best):
+				best = mid
+	if best != Vector2.INF:
+		sim.order_move(waiting, best, Vector2.ZERO, true, 0)
+
+
 func update(delta: float) -> void:
 	_t -= delta
-	if _t > 0.0:
+	if _t > 0.0 or sim.out[team]:
+		return
+	if battle:
+		_t = 5.0
+		_charge()
 		return
 	_t = 1.5
 	# 難易度による資源の手当て
@@ -173,15 +220,17 @@ func _build(type: int) -> Sim.Building:
 		if best < 0:
 			return null
 		return sim.place(team, type, best % World.N, best / World.N)
-	var dir := 1 if team == 0 else -1
+	# 兵舎は地図の中央寄りに建てる
+	var dx := 1 if s.x < World.N / 2 else -1
+	var dy := 1 if s.y < World.N / 2 else -1
 	for r in range(4, 24):
 		for attempt in 14:
 			var a := sim.rng.randf() * TAU
 			var x := s.x + int(cos(a) * r) - int(d["w"]) / 2
 			var y := s.y + int(sin(a) * r) - int(d["h"]) / 2
 			if type == Defs.BARRACKS:
-				x = s.x + int(cos(a) * r) + 2 * dir
-				y = s.y + int(sin(a) * r) - 4 * dir
+				x = s.x + int(cos(a) * r) + 2 * dx
+				y = s.y + int(sin(a) * r) + 4 * dy
 			# 周りに1マスの通路を残す
 			if w.can_place(x - 1, y - 1, d["w"] + 2, d["h"] + 2):
 				return sim.place(team, type, x, y)
@@ -241,7 +290,7 @@ func _tactics(army: Array) -> void:
 		_wave += 1
 		_next_attack = sim.time + [240.0, 180.0, 120.0][level]
 		sim.order_move(waiting, target, Vector2.ZERO, true, 0)
-		sim.events.append(["warn", "敵軍が進軍を開始した！"])
+		sim.events.append(["warn", "敵軍が進軍を開始した！", _target_team])
 	var alive: Array = []
 	for u: Sim.Unit in _attackers:
 		if not u.dead and u.team == team:
@@ -251,16 +300,19 @@ func _tactics(army: Array) -> void:
 	_attackers = alive
 
 
+## 近い国を狙う。町の中心と兵舎は少し遠くても優先する
 func _target() -> Vector2:
+	var home := sim.world.center(sim.world.starts[team].x, sim.world.starts[team].y)
 	var best := Vector2.INF
-	var score := -1.0
+	var score := 1e18
 	for b in sim.buildings:
 		if b.team == team or b.dead:
 			continue
-		var s := 3.0 if b.type == Defs.TOWN else (2.0 if b.type == Defs.BARRACKS else 1.0)
-		if s > score:
+		var s := home.distance_to(b.center()) - (1500.0 if b.type == Defs.TOWN else (700.0 if b.type == Defs.BARRACKS else 0.0))
+		if s < score:
 			score = s
 			best = b.center()
+			_target_team = b.team
 	if best != Vector2.INF:
 		best = sim.world.nearest_open(best + Vector2(0, 130))
 	return best

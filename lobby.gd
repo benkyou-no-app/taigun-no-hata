@@ -14,6 +14,7 @@ var _columns: HBoxContainer
 var _box: VBoxContainer
 var _players: Label
 var _start: Button
+var _fill: CheckButton
 var _mode := 0
 var _started := false
 
@@ -148,6 +149,11 @@ func _host(mode: int) -> void:
 	_label(view, code).add_theme_font_size_override("font_size", 48)
 	_button(view, "コードをコピー", _copy.bind(code))
 	_players = _label(view, "")
+	_fill = CheckButton.new()
+	_fill.text = "足りない国はコンピューターにして、4国で戦う"
+	_fill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_fill.focus_mode = Control.FOCUS_NONE
+	view.add_child(_fill)
 	_start = _button(view, "この人数で始める", _start_game)
 	_start.disabled = true
 	_label(view, "ブラウザ版はブラウザ版(スマホ・PC)どうし、Windows版はWindows版どうしで遊べます")
@@ -166,6 +172,7 @@ func _start_game() -> void:
 	if guests < 1 or _started:
 		return
 	var config := {"version": game.NET_VERSION, "mode": _mode, "seed": randi(), "players": guests + 1,
+		"teams": 4 if _fill.button_pressed else guests + 1, "level": game.difficulty(),
 		"peace": game.peace_seconds(), "res": game.start_resources()}
 	net.lock()
 	for slot in range(1, guests + 1):

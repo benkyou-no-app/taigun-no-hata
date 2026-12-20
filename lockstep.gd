@@ -10,6 +10,7 @@ const TICKS := 2   # 1ターン = 0.1秒
 const CHECK := 20  # 何ターンごとに食い違いを調べるか
 
 var sim: Sim
+var bots: Array = []  # コンピューターの国。どの端末でも同じように動かす
 var net: Net
 var my := 0          # 自分の国。0 は部屋を作った人
 var players := 2
@@ -77,6 +78,8 @@ func update(delta: float) -> void:
 		waiting = 0.0
 		if not sim.paused:
 			sim.step()
+			for bot: RefCounted in bots:
+				bot.update(Sim.DT)
 		acc -= Sim.DT
 		n += 1
 		tick += 1
@@ -118,8 +121,10 @@ func _begin_turn() -> bool:
 		_need_sync = false
 		_sync_turn = turn
 		var data := var_to_bytes(sim.to_data())
+		var states := bots.map(func(bot: RefCounted) -> Dictionary: return bot.save())
 		sim.from_data(bytes_to_var(data))
-		net.send(["s", turn, data.compress(FileAccess.COMPRESSION_ZSTD), data.size()])
+		_load_bots(states)
+		net.send(["s", turn, data.compress(FileAccess.COMPRESSION_ZSTD), data.size(), states])
 		_checks.clear()
 		resyncs += 1
 		synced = true
@@ -135,6 +140,11 @@ func _begin_turn() -> bool:
 				sim.apply(team, cmd)
 	_inputs.erase(turn - 300)
 	return true
+
+
+func _load_bots(states: Array) -> void:
+	for i in bots.size():
+		bots[i].load(states[i])
 
 
 func _check(t: int, team: int, sum: int) -> void:
@@ -171,10 +181,11 @@ func _receive(from: int, m: Array) -> void:
 	elif m.size() == 2 and m[0] == "g" and m[1] is int:
 		if my != 0:
 			newly_left.append(m[1])
-	elif m.size() == 4 and m[0] == "s" and my != 0:
+	elif m.size() == 5 and m[0] == "s" and my != 0:
 		# 食い違ったときは、部屋を作った人の状態に合わせる
 		var raw: PackedByteArray = (m[2] as PackedByteArray).decompress(m[3], FileAccess.COMPRESSION_ZSTD)
 		sim.from_data(bytes_to_var(raw))
+		_load_bots(m[4])
 		turn = m[1]
 		tick = 0
 		_sync_turn = turn

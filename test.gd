@@ -294,7 +294,7 @@ func _shots(dir: String) -> void:
 	await _save(dir, "menu.png")
 
 	game.start_campaign(1)
-	game.ai = null
+	game.ais.clear()
 	var sim: Sim = game.sim
 	var town: Sim.Building = sim.buildings[0]
 	var mine: Array = sim.units.filter(func(u: Sim.Unit) -> bool: return u.team == 0)
@@ -426,6 +426,7 @@ func _net_tests() -> void:
 	_check(Net.order_candidates([["1.1.1.1", 5], ["192.168.0.2", 5]], "1.1.1.1")[0][0] == "192.168.0.2", "同じ回線なら家の中の住所を先に試す")
 
 	_four_tests()
+	_bot_tests()
 
 	# 公開サーバーを使わずに、PC内の住所で直接つなぐ
 	a.is_host = true
@@ -552,6 +553,55 @@ func _four_tests() -> void:
 		n.close()
 
 
+## コンピューターを混ぜた2人対戦: 食い違いを直した後も同じに進む
+func _bot_tests() -> void:
+	var Net: GDScript = load("res://net.gd")
+	var Lockstep: GDScript = load("res://lockstep.gd")
+	var a: RefCounted = Net.new()
+	var b: RefCounted = Net.new()
+	a.is_host = true
+	for n: RefCounted in [a, b]:
+		n._conn = ENetConnection.new()
+		n._conn.create_host_bound("127.0.0.1", 0, 8, 2)
+		n.state = "punching"
+	b._candidates = [["127.0.0.1", a._conn.get_local_port()]]
+	b._try_next(false)
+	for i in 300:
+		a._enet_step()
+		b._enet_step()
+		if a.guest_count() == 1 and b.state == "connected":
+			break
+		OS.delay_msec(5)
+	a.lock()
+	for battle: bool in [false, true]:
+		var sims: Array = []
+		var steps: Array = []
+		for t in 2:
+			var s := Sim.new()
+			if battle:
+				s.setup_battle(6, 150, 4)
+			else:
+				s.setup_campaign(6, 5000, 4)
+			sims.append(s)
+			var l: RefCounted = Lockstep.new()
+			l.setup(s, [a, b][t], t)
+			l.bots = game.make_ais_for(s, [2, 3], 2, battle)
+			steps.append(l)
+		var before: int = sims[0].units.size()
+		var from: Vector2 = sims[0].units.filter(func(u: Sim.Unit) -> bool: return u.team == 2)[0].pos
+		_pump(steps, 300)
+		sims[1].stock[0][Defs.WOOD] += 7
+		_pump(steps, 700)
+		var acted: bool = sims[0].buildings.size() > 4 or sims[0].units.size() > before
+		if battle:
+			acted = sims[0].units.filter(func(u: Sim.Unit) -> bool: return u.team == 2)[0].pos.distance_to(from) > 100.0
+		var label := "大会戦" if battle else "国づくり"
+		_check(acted, "%s: コンピューターの国が動く" % label)
+		_check(steps[1].resyncs == 1 and sims[0].checksum() == sims[1].checksum(), "%s: コンピューター入りでも2台が同じまま進む" % label)
+	b.close()
+	a.close()
+
+
 func _pump(steps: Array, until: int) -> void:
 	for i in 4000:
 		var done := true
@@ -623,7 +673,7 @@ func _online_ui_test(dir: String) -> void:
 		OS.delay_msec(5)
 	a.lock()
 	# 画面のある側が「参加した人」(紅)になる
-	var config := {"version": game.NET_VERSION, "mode": 0, "seed": 4, "peace": 300.0, "res": 1500, "you": 1, "players": 2}
+	var config := {"version": game.NET_VERSION, "mode": 0, "seed": 4, "peace": 300.0, "res": 1500, "you": 1, "players": 2, "teams": 2, "level": 1}
 	var peer_sim := Sim.new()
 	peer_sim.peace = 300.0
 	peer_sim.setup_campaign(4, 1500)
@@ -662,7 +712,7 @@ func _touch_test(dir: String) -> void:
 	await _frames(20)
 	await _save(dir, "touch_lobby.png")
 	game.start_campaign(1)
-	game.ai = null
+	game.ais.clear()
 	await _frames(20)
 	var sim: Sim = game.sim
 	var first: Sim.Unit = sim.units[0]
@@ -702,11 +752,35 @@ func _touch_test(dir: String) -> void:
 	await _frames(20)
 	_check(town.queue.size() >= 10, "「まとめて」でまとめて訓練できる %s" % str(town.queue))
 	game.many = false
-	game.start_online({"version": game.NET_VERSION, "mode": 1, "seed": 9, "peace": 0.0, "res": 1500, "you": 3, "players": 4}, load("res://net.gd").new())
+	game.start_online({"version": game.NET_VERSION, "mode": 1, "seed": 9, "peace": 0.0, "res": 1500, "you": 1, "players": 2, "teams": 4, "level": 2}, load("res://net.gd").new())
 	game.cam.zoom = Vector2(0.3, 0.3)
 	game.cam.position = Vector2.ONE * World.SIZE * 0.5
 	await _frames(40)
 	await _save(dir, "four.png")
+	# 一人で4国: メニューの設定から始めて、敵の3国が働き出す
+	game.touch = false
+	get_window().content_scale_factor = 1.0
+	game.show_menu()
+	await _frames(20)
+	await _save(dir, "menu4.png")
+	game._countries = 2
+	game.start_campaign(8)
+	await _frames(240)
+	_check(game.sim.teams == 4 and game.ais.size() == 3, "メニューの設定で敵が3国になる")
+	_check(range(1, 4).all(func(t: int) -> bool: return game.sim.units.any(func(u: Sim.Unit) -> bool: return u.team == t and u.order != Sim.IDLE)), "敵の3国がそれぞれ働き出す")
+	game.save_path = "user://test_save.bin"
+	game.save_game()
+	game.load_game()
+	_check(game.ais.size() == 3 and game.ais[2].team == 3, "4国の戦いを保存して読み込める")
+	game.paused = false  # 読み込んだ直後は止まっている
+	game.sim.damage_building(game.sim.buildings[0], 1e9, 1)
+	await _frames(90)
+	_check(game.sim.out[0] and game._over_shown, "自分の国が滅んだら敗北の画面になる")
+	await _save(dir, "beaten.png")
+	game.start_battle(1500, 3)
+	await _frames(120)
+	_check(game.sim.teams == 4 and game.sim.units.size() < 3200, "大会戦も4国に分かれる (%d人)" % game.sim.units.size())
+	await _save(dir, "battle4.png")
 
 
 func _finger(index: int, at: Vector2, down: bool) -> void:

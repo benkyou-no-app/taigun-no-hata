@@ -13,7 +13,7 @@ const Waves := preload("res://waves.gd")
 const Net := preload("res://net.gd")
 const Lockstep := preload("res://lockstep.gd")
 
-const NET_VERSION := 4  # ルールや命令を変えたら増やす
+const NET_VERSION := 5  # ルールや命令を変えたら増やす
 
 var my := 0              # 自分の陣営 (0=蒼, 1=紅)
 var online: Lockstep
@@ -22,10 +22,9 @@ var _net_lost := false
 var save_path := "user://save.dat"
 
 var sim: Sim
-var ai: Ai
+var ais: Array = []        # コンピューターの国
 var waves: Waves
 var _wall_from := Vector2i(-1, -1)
-var enemy_ai_battle: bool = false
 var art: Art
 var view: View
 var hud: Hud
@@ -47,6 +46,7 @@ var _over_shown := false
 var _difficulty := 1
 var _peace := 0
 var _resources := 1
+var _countries := 0        # メニューの「国の数」(0なら2国)
 
 var touch := false       # 指で操作している
 var many := false        # 「まとめて」ボタン(Shiftと同じ)
@@ -56,6 +56,10 @@ var _touches := {}       # 指の番号 -> 画面上の位置
 var _tap_from := Vector2.ZERO
 var _tap_moved := false
 var _turn_note: CanvasLayer
+
+
+func difficulty() -> int:
+	return _difficulty
 
 
 func _ready() -> void:
@@ -128,6 +132,7 @@ func show_menu() -> void:
 	sub.text = "数千の兵がぶつかる歴史風リアルタイム戦略"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(sub)
+	_option(box, "国の数", ["2 (敵は1国)", "3 (敵は2国)", "4 (敵は3国)"], _countries, func(i: int) -> void: _countries = i)
 	_option(box, "敵の強さ", ["やさしい", "ふつう", "つよい"], _difficulty, func(i: int) -> void: _difficulty = i)
 	_option(box, "平和時間", ["5分", "10分", "20分"], _peace, func(i: int) -> void: _peace = i)
 	_option(box, "初期資源", ["少ない", "ふつう", "多い"], _resources, func(i: int) -> void: _resources = i)
@@ -177,10 +182,9 @@ func _end_game() -> void:
 	hud = null
 	_menu = null
 	sim = null
-	ai = null
+	ais.clear()
 	waves = null
 	_wall_from = Vector2i(-1, -1)
-	enemy_ai_battle = false
 	groups.clear()
 	paused = false
 	speed = 1.0
@@ -220,14 +224,15 @@ func show_lobby() -> void:
 func start_online(config: Dictionary, net: Net) -> void:
 	_end_game()
 	my = config["you"]
-	var players: int = config["players"]
+	var players: int = config["players"]   # 人の数
+	var teams: int = config["teams"]       # コンピューターも入れた国の数
 	sim = Sim.new()
 	if config["mode"] == 0:
 		sim.peace = config["peace"]
-		sim.setup_campaign(config["seed"], config["res"], players)
+		sim.setup_campaign(config["seed"], config["res"], teams)
 		_start_view(sim.world.center(sim.world.starts[my].x, sim.world.starts[my].y), 1.0)
 	else:
-		sim.setup_battle(config["seed"], 600 if players == 2 else 350, players)
+		sim.setup_battle(config["seed"], 600 if teams == 2 else 350, teams)
 		var mid := Vector2.ZERO
 		var mine := sim.units.filter(func(u: Sim.Unit) -> bool: return u.team == my)
 		for u: Sim.Unit in mine:
@@ -235,6 +240,7 @@ func start_online(config: Dictionary, net: Net) -> void:
 		_start_view(mid / maxi(1, mine.size()), 0.6)
 	online = Lockstep.new()
 	online.setup(sim, net, my, players)
+	online.bots = make_ais(range(players, teams), config["level"], config["mode"] == 1)
 	hud.say("対戦開始！ あなたは%sです" % Defs.TEAM_NAMES[my], 6.0)
 
 
@@ -254,9 +260,8 @@ func start_campaign(seed_value := -1) -> void:
 	_end_game()
 	sim = Sim.new()
 	sim.peace = peace_seconds()
-	sim.setup_campaign(seed_value if seed_value >= 0 else randi(), start_resources())
-	ai = Ai.new()
-	ai.setup(sim, 1, _difficulty)
+	sim.setup_campaign(seed_value if seed_value >= 0 else randi(), start_resources(), _countries + 2)
+	ais = make_ais(range(1, sim.teams), _difficulty, false)
 	_start_view(sim.world.center(sim.world.starts[0].x, sim.world.starts[0].y), 1.0)
 	hud.say("農民を働かせて国を作ろう  (%sで説明)" % ("「説明」ボタン" if touch else "F1"), 6.0)
 
@@ -272,6 +277,20 @@ func start_defense(seed_value := -1) -> void:
 	hud.say("3分後に敵が来る。城壁 [R] と兵で町の中心を守れ！", 8.0)
 
 
+func make_ais(teams: Array, level: int, battle: bool) -> Array:
+	return make_ais_for(sim, teams, level, battle)
+
+
+func make_ais_for(world_sim: Sim, teams: Array, level: int, battle: bool) -> Array:
+	var made: Array = []
+	for t: int in teams:
+		var a := Ai.new()
+		a.setup(world_sim, t, level)
+		a.battle = battle
+		made.append(a)
+	return made
+
+
 func save_game() -> void:
 	if sim == null:
 		return
@@ -279,12 +298,9 @@ func save_game() -> void:
 		hud.say("対戦中は保存できません", 2.0)
 		return
 	var data := {"sim": sim.to_data(), "cam": cam.position, "zoom": cam.zoom.x, "difficulty": _difficulty}
-	if ai != null:
-		data["ai"] = {"level": ai.level, "wave": ai._wave, "next": ai._next_attack,
-			"attackers": ai._attackers.filter(func(u: Sim.Unit) -> bool: return not u.dead).map(func(u: Sim.Unit) -> int: return u.id)}
+	data["ais"] = ais.map(func(a: Ai) -> Dictionary: return a.save())
 	if waves != null:
 		data["waves"] = {"level": waves.level, "wave": waves.wave, "next": waves.next_time}
-	data["battle"] = enemy_ai_battle
 	var f := FileAccess.open(save_path, FileAccess.WRITE)
 	if f == null:
 		hud.say("保存できませんでした", 2.0)
@@ -309,36 +325,35 @@ func load_game() -> void:
 	sim = Sim.new()
 	sim.from_data(data["sim"])
 	_difficulty = data["difficulty"]
-	if data.has("ai"):
-		var d: Dictionary = data["ai"]
-		ai = Ai.new()
-		ai.setup(sim, 1, d["level"])
-		ai._wave = d["wave"]
-		ai._next_attack = d["next"]
-		var ids := {}
-		for id: int in d["attackers"]:
-			ids[id] = true
-		ai._attackers = sim.units.filter(func(u: Sim.Unit) -> bool: return ids.has(u.id))
+	var saved: Array = data.get("ais", [])
+	if data.has("ai"):  # 前の版の保存
+		saved = [data["ai"].merged({"team": 1, "battle": false})]
+	elif data.get("battle", false):
+		saved = [{"team": 1, "level": _difficulty, "battle": true, "wave": 0, "next": 0.0, "attackers": []}]
+	for d: Dictionary in saved:
+		var a: Ai = make_ais([d["team"]], d["level"], d["battle"])[0]
+		a.load(d)
+		ais.append(a)
 	if data.has("waves"):
 		var d: Dictionary = data["waves"]
 		waves = Waves.new()
 		waves.setup(sim, d["level"])
 		waves.wave = d["wave"]
 		waves.next_time = d["next"]
-	enemy_ai_battle = data["battle"]
 	_start_view(data["cam"], data["zoom"])
 	paused = true
-	hud.say("読み込みました。Spaceで再開", 5.0)
+	hud.say("読み込みました。%sで再開" % ("「停止/再開」ボタン" if touch else "Space"), 5.0)
 
 
 func start_battle(per_side: int, seed_value := -1) -> void:
 	_end_game()
 	sim = Sim.new()
-	sim.setup_battle(seed_value if seed_value >= 0 else randi(), per_side)
-	enemy_ai_battle = true
+	# 総人数は同じまま、国の数で分ける
+	sim.setup_battle(seed_value if seed_value >= 0 else randi(), per_side * 2 / (_countries + 2), _countries + 2)
+	ais = make_ais(range(1, sim.teams), _difficulty, true)
 	_start_view(Vector2.ONE * World.SIZE * 0.5, 0.6)
 	paused = seed_value < 0
-	hud.say("Spaceで開戦。青があなたの軍だ" if paused else "", 8.0)
+	hud.say("%sで開戦。青があなたの軍だ" % ("「停止/再開」ボタン" if touch else "Space") if paused else "", 8.0)
 
 
 func _start_view(at: Vector2, zoom: float) -> void:
@@ -391,12 +406,10 @@ func _process(delta: float) -> void:
 		var n := 0
 		while _acc >= Sim.DT and n < 6:
 			sim.step()
-			if ai != null:
-				ai.update(Sim.DT)
+			for a: Ai in ais:
+				a.update(Sim.DT)
 			if waves != null:
 				waves.update(Sim.DT)
-			if enemy_ai_battle:
-				_battle_ai()
 			_acc -= Sim.DT
 			n += 1
 		if n >= 6:
@@ -408,7 +421,9 @@ func _process(delta: float) -> void:
 	_update_ghost()
 	view.refresh()
 	hud.update(delta)
-	if sim.winner >= 0 and not _over_shown:
+	# 一人で遊ぶときは、自分の国が滅んだらそこで終わり
+	var beaten: bool = online == null and sim.out[my]
+	if (sim.winner >= 0 or beaten) and not _over_shown:
 		_over_shown = true
 		sound.play("horn")
 		hud.say("", 0.0)
@@ -435,29 +450,6 @@ func _online_step(delta: float) -> void:
 		hud.say("相手を待っています…", 0.3)
 
 
-var _battle_t := 3.0
-
-func _battle_ai() -> void:
-	_battle_t -= Sim.DT
-	if _battle_t > 0.0:
-		return
-	_battle_t = 5.0
-	var mid := Vector2.ZERO
-	var n := 0
-	for u in sim.units:
-		if u.team == 0 and not u.dead:
-			mid += u.pos
-			n += 1
-	if n == 0:
-		return
-	mid /= n
-	var waiting: Array = []
-	for u in sim.units:
-		if u.team == 1 and not u.dead and u.order == Sim.IDLE and u.target == null and u.type != Defs.CANNON:
-			waiting.append(u)
-	if waiting.size() > 10:
-		sim.order_move(waiting, mid, Vector2.ZERO, true, 0)
-
 
 func _events() -> void:
 	var r := view.view_rect()
@@ -471,7 +463,7 @@ func _events() -> void:
 					hud.say("農民か大砲が敵に奪われた！")
 			"out" when sim.teams > 2 and sim.winner < 0:
 				hud.say("あなたの国は滅んだ。このまま観戦できます" if e[1] == my else "%sが滅んだ" % Defs.TEAM_NAMES[e[1]], 6.0)
-			"warn" when online == null:
+			"warn" when e.size() < 3 or e[2] == my:
 				hud.say(e[1], 5.0)
 				sound.play("horn")
 
