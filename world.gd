@@ -60,7 +60,12 @@ func passable(p: Vector2) -> bool:
 	return passable_tile(int(floor(p.x / TS)), int(floor(p.y / TS)))
 
 
-func generate(seed_value: int, open_field := false) -> void:
+const STARTS_2: Array[Vector2i] = [Vector2i(20, 107), Vector2i(107, 20)]
+const STARTS_4: Array[Vector2i] = [Vector2i(20, 107), Vector2i(107, 20), Vector2i(20, 20), Vector2i(107, 107)]
+
+
+## players が3以上なら、四隅に拠点がある上下左右対称の地図を作る
+func generate(seed_value: int, open_field := false, players := 2) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
 	tiles.resize(N * N)
@@ -79,6 +84,11 @@ func generate(seed_value: int, open_field := false) -> void:
 	var hill := FastNoiseLite.new()
 	hill.seed = seed_value + 7
 	hill.frequency = 0.05
+
+	starts.assign(STARTS_4 if players > 2 else STARTS_2)
+	if players > 2:
+		_generate_quad(forest, hill, rng, open_field)
+		return
 
 	# 点対称に作って両者を公平にする
 	for y in N:
@@ -139,6 +149,42 @@ func generate(seed_value: int, open_field := false) -> void:
 		# 拠点間の通路を確保する
 		_carve(starts[0], Vector2i(63, 63))
 		_carve(starts[1], Vector2i(64, 64))
+	version += 1
+
+
+func _generate_quad(forest: FastNoiseLite, hill: FastNoiseLite, rng: RandomNumberGenerator, open_field: bool) -> void:
+	for y in N / 2:
+		for x in N / 2:
+			var t := GRASS
+			if forest.get_noise_2d(x, y) > (0.55 if open_field else 0.3):
+				t = TREE
+			elif hill.get_noise_2d(x, y) > (0.62 if open_field else 0.5):
+				t = ROCK
+			for p: Vector2i in [Vector2i(x, y), Vector2i(N - 1 - x, y), Vector2i(x, N - 1 - y), Vector2i(N - 1 - x, N - 1 - y)]:
+				_put(p.x, p.y, t)
+	for s in starts:
+		_clear_circle(s.x, s.y, 15)
+		if open_field:
+			continue
+		# 拠点から見た向き(地図の外側へ向かって左右と上下を反転)
+		var sx := 1 if s.x < N / 2 else -1
+		var sy := 1 if s.y > N / 2 else -1
+		_blob(s.x - 11 * sx, s.y - 9 * sy, 5, TREE, rng)
+		_blob(s.x + 13 * sx, s.y + 8 * sy, 5, TREE, rng)
+		_blob(s.x + 10 * sx, s.y - 11 * sy, 3, STONE, rng)
+		_deposit(s.x - 9 * sx, s.y + 6 * sy, Defs.GOLD)
+		_deposit(s.x - 4 * sx, s.y + 9 * sy, Defs.IRON)
+		_deposit(s.x + 2 * sx, s.y + 10 * sy, Defs.COAL)
+		_blob(s.x - 9 * sx, s.y - 2 * sy, 3, TREE, rng)
+		_blob(s.x + 9 * sx, s.y - 1 * sy, 2, STONE, rng)
+		_blob(s.x + 6 * sx, s.y - 7 * sy, 2, ORE, rng)
+	if not open_field:
+		for p: Array in [[40, 62, Defs.GOLD], [62, 36, Defs.IRON], [44, 44, Defs.COAL]]:
+			for q: Vector2i in [Vector2i(p[0], p[1]), Vector2i(N - 2 - p[0], p[1]), Vector2i(p[0], N - 2 - p[1]), Vector2i(N - 2 - p[0], N - 2 - p[1])]:
+				_clear_circle(q.x, q.y, 4)
+				_deposit(q.x, q.y, p[2])
+		for s in starts:
+			_carve(s, Vector2i(63 if s.x < N / 2 else 64, 63 if s.y < N / 2 else 64))
 	version += 1
 
 

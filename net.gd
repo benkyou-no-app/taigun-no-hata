@@ -1,5 +1,5 @@
 extends RefCounted
-## 2人をつなぐ。
+## 2〜4人をつなぐ。部屋を作った人が中心で、参加者はその人とだけつながる。
 ## 1. 打ち合わせ: 無料の公開サーバー(ntfy.sh)で、部屋コードで暗号化した接続先を交換する
 ## 2. 直接接続: 両方から同時にパケットを送ってルーターに穴を開け(UDPホールパンチ)、ENetでつなぐ
 ## 打ち合わせの後のゲームの通信は、公開サーバーを通らない。
@@ -9,11 +9,14 @@ const STUN_HOST := "stun.l.google.com"   # 自分の外から見た住所を教�
 const STUN_PORT := 19302
 const LETTERS := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const PUNCH_TIMEOUT := 25.0
+const MAX_GUESTS := 3
 
 var state := "idle"   # idle / stun / signaling / punching / connected / closed / failed
 var status := ""
 var is_host := false
-var inbox: Array = [] # 相手から届いたゲームのデータ
+var inbox: Array = [] # 届いたデータ [相手の番号, 中身]。部屋を作った側から見て参加者は1〜3
+var gone: Array = []  # 開始後に抜けた参加者の番号
+var locked := false   # 開始した(もう参加できない)
 var public_found := false
 
 var _topic := ""
@@ -26,6 +29,9 @@ var _stun_tries := 0
 var _local_port := 0
 var _my_addrs: Array = []
 var _their_addrs: Array = []
+var _pending: Array = []  # ホスト: つなぎに来た人 {id, addrs, t, told}
+var _peers: Array = []    # ホスト: 参加者(番号-1の順。抜けたら null)
+var _keep_t := 0.0
 var _conn: ENetConnection
 var _peer: ENetPacketPeer
 var _candidates: Array = []
@@ -61,8 +67,7 @@ static func clean_code(text: String) -> String:
 func host(code: String) -> void:
 	_setup(code, true)
 	_subscribe()
-	state = "signaling"
-	status = "相手が参加するのを待っています…"
+	_start_stun()
 
 
 func join(code: String) -> void:
@@ -82,13 +87,20 @@ func _setup(code: String, as_host: bool) -> void:
 
 
 func close() -> void:
-	if _peer != null and state == "connected":
-		_peer.peer_disconnect()
-		_conn.flush()
+	if state == "connected" or locked or not _peers.is_empty():
+		for p: Variant in ([_peer] + _peers):
+			if p != null:
+				p.peer_disconnect()
+		if _conn != null:
+			_conn.flush()
 	if _conn != null:
 		_conn.destroy()
 	_conn = null
 	_peer = null
+	_peers.clear()
+	_pending.clear()
+	locked = false
+	gone.clear()
 	_candidates.clear()
 	_try = 0
 	_udp = null
@@ -100,16 +112,51 @@ func close() -> void:
 	state = "idle"
 
 
+## つながっている参加者の数
+func guest_count() -> int:
+	return _peers.filter(func(p: Variant) -> bool: return p != null).size()
+
+
+## ホスト: これで締め切って始める
+func lock() -> void:
+	locked = true
+	state = "connected"
+	_sub = null
+	_posts.clear()
+	_pending.clear()
+
+
 func _fail(text: String) -> void:
 	close()
 	state = "failed"
 	status = text
 
 
+## ホストは全員へ、参加者はホストへ送る
 func send(msg: Array) -> void:
-	if state == "connected":
-		_peer.send(0, var_to_bytes(msg), ENetPacketPeer.FLAG_RELIABLE)
-		_conn.flush()
+	if state != "connected":
+		return
+	if is_host:
+		relay(msg, 0)
+	else:
+		_put(_peer, msg)
+
+
+func send_to(slot: int, msg: Array) -> void:
+	if slot >= 1 and slot <= _peers.size() and _peers[slot - 1] != null:
+		_put(_peers[slot - 1], msg)
+
+
+## ホスト: 送ってきた人以外の全員へ回す
+func relay(msg: Array, except: int) -> void:
+	for i in _peers.size():
+		if _peers[i] != null and i + 1 != except:
+			_put(_peers[i], msg)
+
+
+func _put(peer: ENetPacketPeer, msg: Array) -> void:
+	peer.send(0, var_to_bytes(msg), ENetPacketPeer.FLAG_RELIABLE)
+	_conn.flush()
 
 
 # ───────────── 外から見た自分の住所(STUN) ─────────────
@@ -180,9 +227,8 @@ func _stun_done() -> void:
 		return
 	_elapsed = 0.0
 	if is_host:
-		_publish({"from": "h", "to": _guest_id, "addrs": _my_addrs})
-		state = "punching"
-		status = "相手と直接つないでいます…"
+		state = "signaling"
+		status = "相手が参加するのを待っています…"
 	else:
 		_publish({"from": "g", "id": _guest_id, "addrs": _my_addrs})
 		state = "signaling"
@@ -304,10 +350,10 @@ func _http_step() -> void:
 func _signal_received(data: Dictionary) -> void:
 	if not data.get("addrs") is Array:
 		return
-	if is_host and data.get("from") == "g" and _guest_id == "":
-		_guest_id = str(data.get("id"))
-		_their_addrs = data["addrs"]
-		_start_stun()
+	if is_host and data.get("from") == "g" and not locked:
+		var id := str(data.get("id"))
+		if _pending.size() < 8 and not _pending.any(func(p: Dictionary) -> bool: return p["id"] == id):
+			_pending.append({"id": id, "addrs": data["addrs"], "t": PUNCH_TIMEOUT, "told": false})
 	elif not is_host and data.get("from") == "h" and data.get("to") == _guest_id and _candidates.is_empty() and state == "signaling":
 		_their_addrs = data["addrs"]
 		state = "punching"
@@ -316,6 +362,30 @@ func _signal_received(data: Dictionary) -> void:
 		_candidates = order_candidates(_their_addrs, _my_addrs[0][0] if public_found else "")
 		_try = 0
 		_try_next(false)
+
+
+## ホスト: つなぎに来た人へ自分の住所を返し、ルーターに穴を開ける
+func _punch_step(delta: float) -> void:
+	_punch_t -= delta
+	var punch := _punch_t <= 0.0
+	if punch:
+		_punch_t = 0.2
+	for p: Dictionary in _pending:
+		if not p["told"]:
+			p["told"] = true
+			_publish({"from": "h", "to": p["id"], "addrs": _my_addrs})
+		if p["t"] > 0.0:
+			p["t"] -= delta
+			if punch:
+				for a: Array in (p["addrs"] as Array).slice(0, 8):
+					_conn.socket_send(str(a[0]), int(a[1]), "punch".to_utf8_buffer())
+	# 待っている間も、外から見た住所が変わらないように時々通信する
+	_keep_t -= delta
+	if _keep_t <= 0.0 and _stun_ip != "":
+		_keep_t = 15.0
+		var req := PackedByteArray([0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42])
+		req.append_array(Crypto.new().generate_random_bytes(12))
+		_conn.socket_send(_stun_ip, STUN_PORT, req)
 
 
 ## 同じ回線の中にいる(外の住所が同じ)なら家の中の住所から、違うなら外の住所から試す
@@ -349,31 +419,32 @@ func poll(delta: float) -> void:
 		return
 	if _udp != null:
 		_stun_step(delta)
-	if state != "connected":
+	if is_host:
+		if not locked:
+			_http_step()
+			if state == "failed":
+				return
+			if _conn != null and _udp == null:
+				_punch_step(delta)
+	elif state != "connected":
 		_elapsed += delta
 		_http_step()
 		if state == "failed":
 			return
 		if state == "punching":
-			if is_host:
-				_punch_t -= delta
-				if _punch_t <= 0.0:
-					_punch_t = 0.2
-					for a: Array in _their_addrs.slice(0, 8):
-						_conn.socket_send(str(a[0]), int(a[1]), "punch".to_utf8_buffer())
-			else:
-				_try_t -= delta
-				if _try_t <= 0.0 and not _candidates.is_empty():
-					_try_next(true)
-					if state == "failed":
-						return
+			_try_t -= delta
+			if _try_t <= 0.0 and not _candidates.is_empty():
+				_try_next(true)
+				if state == "failed":
+					return
 			if _elapsed > PUNCH_TIMEOUT:
 				_fail("直接つながりませんでした。どちらかの回線(ルーター)が直接通信を通さないようです")
 				return
-		elif not is_host and state == "signaling" and _elapsed > 40.0:
+		elif state == "signaling" and _elapsed > 40.0:
 			_fail("部屋が見つかりません。コードと、相手が待っているかを確認してください")
 			return
-	_enet_step()
+	if _udp == null:
+		_enet_step()
 
 
 func _enet_step() -> void:
@@ -387,21 +458,39 @@ func _enet_step() -> void:
 			if not is_host and _peer == null:
 				_peer = peer
 				_connected()
-				send(["hello"])
+				_put(_peer, ["hello"])
 		elif type == ENetConnection.EVENT_RECEIVE:
 			var msg: Variant = bytes_to_var(peer.get_packet())
 			if not msg is Array or msg.is_empty():
 				continue
 			var hello: bool = msg[0] is String and msg[0] == "hello"
-			if is_host and _peer == null and hello:
-				_peer = peer
-				_connected()
-			elif peer == _peer and not hello:
-				inbox.append(msg)
-		elif type == ENetConnection.EVENT_DISCONNECT and peer == _peer:
-			state = "closed"
-			status = "相手との接続が切れました"
-			return
+			if not is_host:
+				if peer == _peer and not hello:
+					inbox.append([0, msg])
+			elif hello:
+				if not locked and not _peers.has(peer) and _peers.size() < MAX_GUESTS:
+					_peers.append(peer)
+					peer.set_timeout(32, 5000, 15000)
+				elif not _peers.has(peer):
+					peer.peer_disconnect_later()
+			elif _peers.has(peer):
+				inbox.append([_peers.find(peer) + 1, msg])
+		elif type == ENetConnection.EVENT_DISCONNECT:
+			if not is_host and peer == _peer:
+				state = "closed"
+				status = "部屋を作った人との接続が切れました"
+				return
+			if is_host and _peers.has(peer):
+				if not locked:
+					_peers.erase(peer)
+				else:
+					var slot := _peers.find(peer) + 1
+					_peers[slot - 1] = null
+					gone.append(slot)
+					if guest_count() == 0:
+						state = "closed"
+						status = "全員との接続が切れました"
+						return
 
 
 func _connected() -> void:

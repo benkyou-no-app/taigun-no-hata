@@ -79,8 +79,9 @@ const TRADABLE: Array[int] = [0, 1, 2, 4, 5]
 const WEATHER_CYCLE := 240.0
 const RAIN_FROM := 180.0
 
-const TEAM_NAMES: Array[String] = ["蒼の国", "紅の国"]
-const TEAM_COLORS: Array[Color] = [Color(0.22, 0.45, 0.92), Color(0.88, 0.22, 0.2)]
+const MAX_TEAMS := 4
+const TEAM_NAMES: Array[String] = ["蒼の国", "紅の国", "紫の国", "黄の国"]
+const TEAM_COLORS: Array[Color] = [Color(0.22, 0.45, 0.92), Color(0.88, 0.22, 0.2), Color(0.62, 0.3, 0.85), Color(0.95, 0.76, 0.12)]
 const POP_MAX := 2500
 
 

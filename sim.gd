@@ -75,12 +75,15 @@ var units: Array[Unit] = []
 var buildings: Array[Building] = []
 var stock: Array = []          # stock[team][res]
 var upgrades: Array = []       # upgrades[team][kind]
-var pop := [0, 0]
-var pop_cap := [0, 0]
-var starving := [false, false]
-var unpaid := [false, false]
-var no_powder := [false, false]
-var kills := [0, 0]
+var teams := 2                 # 国の数 (2〜4)
+var out := [false, false, false, false]  # 滅んだ国
+var lost := [0, 0, 0, 0]       # 失った兵と農民
+var pop := [0, 0, 0, 0]
+var pop_cap := [0, 0, 0, 0]
+var starving := [false, false, false, false]
+var unpaid := [false, false, false, false]
+var no_powder := [false, false, false, false]
+var kills := [0, 0, 0, 0]
 var time := 0.0
 var peace := 0.0
 var rng := RandomNumberGenerator.new()
@@ -90,17 +93,18 @@ var next_id := 1
 var economy := true            # false なら会戦モード(維持費なし)
 var paused := false            # 対戦で一時停止中
 var defense := false           # 防衛戦(敵は建物を持たない)
-var peak := [0, 0]             # 兵の最大数
+var peak := [0, 0, 0, 0]       # 兵の最大数
 var winner := -1
 
-var _cells: Array = [[], []]
-var _used: Array = [[], []]
+var _cells: Array = [[], [], [], []]
+var _used: Array = [[], [], [], []]
 var _second := 0.0
-var _drain := [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
+var _drain := [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+	[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
 
 
 func _init() -> void:
-	for t in 2:
+	for t in Defs.MAX_TEAMS:
 		stock.append([0, 0, 0, 0, 0, 0])
 		upgrades.append([0, 0, 0])
 		var a: Array = _cells[t]
@@ -109,14 +113,15 @@ func _init() -> void:
 			a[i] = []
 
 
-func setup_campaign(seed_value: int, start_res: int) -> void:
+func setup_campaign(seed_value: int, start_res: int, players := 2) -> void:
+	teams = players
 	rng.seed = seed_value
-	world.generate(seed_value)
-	for t in 2:
+	world.generate(seed_value, false, players)
+	for t in teams:
 		for r in 6:
 			stock[t][r] = start_res if r < 4 else start_res / 3
 		var s := world.starts[t]
-		var dir := 1 if t == 0 else -1
+		var dir := 1 if s.y > World.N / 2 else -1
 		var town := add_building(t, Defs.TOWN, s.x - 2, s.y - 2, true)
 		for i in 18:
 			var p := town.center() + Vector2((i % 6 - 2.5) * 30.0, (130.0 + (i / 6) * 28.0) * -dir)
@@ -124,22 +129,26 @@ func setup_campaign(seed_value: int, start_res: int) -> void:
 	_recount()
 
 
-func setup_battle(seed_value: int, per_side: int) -> void:
+func setup_battle(seed_value: int, per_side: int, players := 2) -> void:
+	teams = players
 	rng.seed = seed_value
 	economy = false
-	world.generate(seed_value, true)
-	for t in 2:
+	world.generate(seed_value, true, players)
+	const DIRS: Array[Vector2] = [Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1), Vector2(-1, -1)]
+	var far := 520.0 if players == 2 else 950.0
+	var width := 50 if players == 2 else 30
+	for t in teams:
 		for r in 6:
 			stock[t][r] = 999999
-		var dir := 1.0 if t == 0 else -1.0
-		var mid := Vector2(World.SIZE * 0.5, World.SIZE * 0.5) - Vector2(1, -1).normalized() * 520.0 * dir
-		var fwd := Vector2(1, -1).normalized() * dir
+		var fwd := DIRS[t].normalized()
+		var mid := Vector2(World.SIZE * 0.5, World.SIZE * 0.5) - fwd * far
 		var side := fwd.orthogonal()
+		var wing := 620.0 if players == 2 else 420.0
 		var groups := [[Defs.MUSKET, 0.40, 0.0, 0.0], [Defs.PIKE, 0.34, -170.0, 0.0],
-			[Defs.CAVALRY, 0.08, -60.0, 620.0], [Defs.CAVALRY, 0.08, -60.0, -620.0]]
+			[Defs.CAVALRY, 0.08, -60.0, wing], [Defs.CAVALRY, 0.08, -60.0, -wing]]
 		for g: Array in groups:
 			var n := int(per_side * g[1])
-			var cols := 50 if g[1] > 0.2 else 10
+			var cols := width if g[1] > 0.2 else 10
 			for i in n:
 				var off: Vector2 = side * ((i % cols - cols * 0.5) * 19.0 + g[3]) + fwd * (g[2] - (i / cols) * 19.0)
 				add_unit(t, g[0], world.nearest_open(mid + off))
@@ -165,7 +174,7 @@ func add_unit(team: int, type: int, p: Vector2) -> Unit:
 	u.anchor = p
 	u.hp = Defs.UNITS[type]["hp"]
 	u.speed = Defs.UNITS[type]["speed"]
-	u.face = 1.0 if team == 0 else -1.0
+	u.face = 1.0 if team % 2 == 0 else -1.0
 	u.think = rng.randf() * 0.5
 	units.append(u)
 	pop[team] += 1
@@ -595,7 +604,7 @@ func _cell(p: Vector2) -> int:
 
 
 func _rebuild_grid() -> void:
-	for t in 2:
+	for t in Defs.MAX_TEAMS:
 		var cells: Array = _cells[t]
 		for i: int in _used[t]:
 			cells[i].clear()
@@ -641,6 +650,31 @@ func nearest_unit(p: Vector2, team: int, radius: float) -> Unit:
 								best = o
 						k += stride
 				x += 1 if edge else maxi(1, 2 * r)
+	return best
+
+
+## 自分以外の国の、いちばん近い兵や農民
+func nearest_enemy(p: Vector2, mine: int, radius: float) -> Unit:
+	var best: Unit = null
+	for t in teams:
+		if t == mine:
+			continue
+		var found := nearest_unit(p, t, radius)
+		if found != null:
+			best = found
+			radius = p.distance_to(found.pos)
+	return best
+
+
+func nearest_enemy_building(p: Vector2, mine: int, radius: float, type := -1) -> Building:
+	var best: Building = null
+	for b in buildings:
+		if b.dead or b.team == mine or (type >= 0 and b.type != type):
+			continue
+		var d := b.dist(p)
+		if d < radius:
+			radius = d
+			best = b
 	return best
 
 
@@ -743,17 +777,17 @@ func _soldier_step(u: Unit) -> void:
 		u.think = 0.4 + rng.randf() * 0.3
 		if u.order != ATTACK:
 			var scan: float = reach if u.order == HOLD else maxf(reach, 210.0)
-			var found := nearest_unit(u.pos, 1 - u.team, scan)
+			var found := nearest_enemy(u.pos, u.team, scan)
 			if found != null:
 				u.target = found
 			elif u.target != null and u.pos.distance_to(u.target.pos) > scan:
 				u.target = null
 			if found == null and u.order != HOLD:
-				u.tbuild = nearest_building(u.pos, 1 - u.team, maxf(reach, 120.0 if u.order == IDLE else 210.0))
+				u.tbuild = nearest_enemy_building(u.pos, u.team, maxf(reach, 120.0 if u.order == IDLE else 210.0))
 			else:
 				u.tbuild = null
 				if found != null and not shooter and u.order != HOLD and not world.clear_line(u.pos, found.pos):
-					var wall := nearest_building(u.pos, 1 - u.team, 60.0, Defs.WALL)
+					var wall := nearest_enemy_building(u.pos, u.team, 60.0, Defs.WALL)
 					if wall != null:
 						u.target = null
 						u.tbuild = wall
@@ -794,7 +828,7 @@ func _soldier_step(u: Unit) -> void:
 	if u.order == MOVE or u.order == AMOVE:
 		if _move_to(u, u.goal, u.anchor):
 			u.order = IDLE
-			u.face = 1.0 if u.team == 0 else -1.0
+			u.face = 1.0 if u.team % 2 == 0 else -1.0
 	elif u.order == IDLE and u.pos.distance_squared_to(u.goal) > 30.0 * 30.0:
 		_move_to(u, u.goal, u.goal)
 
@@ -866,6 +900,7 @@ func damage(t: Unit, dmg: float, by_team: int, melee: bool) -> void:
 	t.hp -= dmg
 	if t.hp <= 0.0:
 		t.dead = true
+		lost[t.team] += 1
 		pop[t.team] -= 1
 		kills[by_team] += 1
 		events.append(["die", t.pos, t.team, t.type])
@@ -905,7 +940,7 @@ func _balls_step() -> void:
 					var k := c + dy * GRID + dx
 					if k < 0 or k >= GRID * GRID:
 						continue
-					for t in 2:  # 砲弾は敵味方を区別しない
+					for t in Defs.MAX_TEAMS:  # 砲弾は敵味方を区別しない
 						for o: Unit in _cells[t][k]:
 							var d := at.distance_to(o.pos)
 							if d < 48.0:
@@ -925,9 +960,12 @@ func _grenade(at: Vector2, dmg: float, team: int) -> void:
 		for dx in range(-1, 2):
 			var k := c + dy * GRID + dx
 			if k >= 0 and k < GRID * GRID:
-				for o: Unit in _cells[1 - team][k]:
-					if at.distance_to(o.pos) < 34.0:
-						damage(o, dmg * (1.0 - at.distance_to(o.pos) / 60.0), team, false)
+				for t in Defs.MAX_TEAMS:
+					if t == team:
+						continue
+					for o: Unit in _cells[t][k]:
+						if at.distance_to(o.pos) < 34.0:
+							damage(o, dmg * (1.0 - at.distance_to(o.pos) / 60.0), team, false)
 	for b in buildings:
 		if not b.dead and b.team != team and b.dist(at) < 20.0:
 			damage_building(b, dmg * 5.0, team)
@@ -1081,7 +1119,7 @@ func _building_step(b: Building) -> void:
 		if b.cool <= 0.0:
 			b.cool = 0.5
 			if time >= peace:
-				var t := nearest_unit(b.center(), 1 - b.team, 340.0)
+				var t := nearest_enemy(b.center(), b.team, 340.0)
 				if t != null:
 					b.cool = 2.5
 					events.append(["cannon", b.center() + Vector2(0, -40), t.pos - b.center()])
@@ -1117,11 +1155,11 @@ func _every_second() -> void:
 			standing.append(b)
 	buildings = standing
 	_recount()
-	var soldiers := [0, 0]
+	var soldiers := [0, 0, 0, 0]
 	for u in units:
 		if u.type != Defs.PEASANT:
 			soldiers[u.team] += 1
-	for t in 2:
+	for t in teams:
 		peak[t] = maxi(peak[t], soldiers[t])
 
 	for b in buildings:
@@ -1129,7 +1167,7 @@ func _every_second() -> void:
 			stock[b.team][b.res] += b.miners.size()
 
 	if economy:
-		for t in 2:
+		for t in teams:
 			var eat := 0.0
 			var pay_gold := 0.0
 			for u in units:
@@ -1147,16 +1185,17 @@ func _every_second() -> void:
 			no_powder[t] = stock[t][Defs.IRON] <= 0 or stock[t][Defs.COAL] <= 0
 		for u in units:
 			if starving[u.team] and u.type != Defs.PEASANT and Defs.UNITS[u.type]["eat"] > 0.0:
-				damage(u, 4.0, 1 - u.team, false)
+				damage(u, 4.0, (u.team + 1) % teams, false)
 		_check_winner()
 	else:
-		var left := [0, 0]
+		var left := [0, 0, 0, 0]
 		for u in units:
 			if u.type != Defs.CANNON and u.type != Defs.DRUMMER:
 				left[u.team] += 1
-		for t in 2:
-			if left[t] < 20 and winner < 0:
-				winner = 1 - t
+		for t in teams:
+			if left[t] < 20:
+				out[t] = true
+		_settle()
 	_capture()
 
 
@@ -1168,7 +1207,7 @@ func _capture() -> void:
 	for u in units:
 		if u.dead or u.hidden or (u.type != Defs.PEASANT and u.type != Defs.CANNON):
 			continue
-		var e := nearest_unit(u.pos, 1 - u.team, 40.0)
+		var e := nearest_enemy(u.pos, u.team, 40.0)
 		if e == null or e.type == Defs.PEASANT or e.type == Defs.CANNON:
 			continue
 		var guarded := false
@@ -1181,15 +1220,15 @@ func _capture() -> void:
 							guarded = true
 		if not guarded:
 			pop[u.team] -= 1
-			u.team = 1 - u.team
+			u.team = e.team
 			pop[u.team] += 1
 			order_stop([u], false)
 			events.append(["capture", u.pos, u.team])
 
 
 func _recount() -> void:
-	pop = [0, 0]
-	pop_cap = [0, 0]
+	pop = [0, 0, 0, 0]
+	pop_cap = [0, 0, 0, 0]
 	for u in units:
 		if not u.dead:
 			pop[u.team] += 1
@@ -1205,14 +1244,41 @@ func _check_winner() -> void:
 		if not buildings.any(func(b: Building) -> bool: return b.team == 0 and b.type == Defs.TOWN):
 			winner = 1
 		return
-	for t in 2:
+	for t in teams:
+		if out[t]:
+			continue
 		var core := false
 		for b in buildings:
-			if b.team == t and (b.type == Defs.TOWN or (b.done and (b.type == Defs.BARRACKS or b.type == Defs.STABLE or b.type == Defs.FOUNDRY))):
+			if not b.dead and b.team == t and (b.type == Defs.TOWN or (b.done and (b.type == Defs.BARRACKS or b.type == Defs.STABLE or b.type == Defs.FOUNDRY))):
 				core = true
 				break
 		if not core:
-			winner = 1 - t
+			out[t] = true
+			events.append(["out", t])
+			if teams > 2:
+				_wipe(t)
+	_settle()
+
+
+## 残りが1か国になったら勝者を決める
+func _settle() -> void:
+	if winner >= 0:
+		return
+	var alive: Array = range(teams).filter(func(t: int) -> bool: return not out[t])
+	if alive.size() <= 1:
+		winner = alive[0] if alive.size() == 1 else teams - 1
+
+
+## 滅んだ国の兵と建物を戦場から消す(3か国以上のとき)
+func _wipe(team: int) -> void:
+	for b in buildings:
+		if b.team == team:
+			damage_building(b, 1e9, team)
+	for u in units:
+		if u.team == team and not u.dead:
+			u.dead = true
+			pop[team] -= 1
+			events.append(["die", u.pos, u.team, u.type])
 
 
 # ───────────── 保存と読み込み ─────────────
@@ -1222,7 +1288,7 @@ const _U := ["id", "team", "type", "pos", "hp", "order", "goal", "anchor", "spee
 const _B := ["id", "team", "type", "x", "y", "w", "h", "hp", "progress", "done", "queue", "train_t", "endless",
 	"rally", "res", "cool"]
 const _S := ["stock", "upgrades", "pop", "pop_cap", "starving", "unpaid", "no_powder", "kills", "peak", "time",
-	"peace", "balls", "next_id", "economy", "defense", "winner", "paused"]
+	"peace", "balls", "next_id", "economy", "defense", "winner", "paused", "teams", "out", "lost"]
 const _W := ["tiles", "amount", "occupied", "deposit_res", "starts"]
 
 
@@ -1254,7 +1320,8 @@ func to_data() -> Dictionary:
 
 func from_data(data: Dictionary) -> void:
 	for k: String in _S:
-		set(k, data[k])
+		if data.has(k):  # 前の版の保存には無いものがある
+			set(k, data[k])
 	for k: String in _W:
 		if k == "starts":
 			world.starts.assign(data["world"][k])

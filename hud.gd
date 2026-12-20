@@ -26,6 +26,7 @@ var _goals: PanelContainer
 var _goals_text: Label
 var _result: PanelContainer
 var _rain: Control
+var _box_button: Button
 var _was_raining := false
 var _goal_t := 0.0
 
@@ -92,7 +93,7 @@ func setup(g) -> void:
 	map_box.size_flags_vertical = Control.SIZE_SHRINK_END
 	row.add_child(map_box)
 	_mini = TextureRect.new()
-	_mini.custom_minimum_size = Vector2(140, 140)
+	_mini.custom_minimum_size = Vector2.ONE * (120.0 if game.touch else 150.0)
 	_mini.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_mini.gui_input.connect(_mini_input)
 	map_box.add_child(_mini)
@@ -112,13 +113,33 @@ func setup(g) -> void:
 	var col := VBoxContainer.new()
 	inner.add_child(col)
 	_buttons = GridContainer.new()
-	_buttons.columns = 6
+	_buttons.columns = 5 if game.touch else 6
 	col.add_child(_buttons)
 	_tip = Label.new()
 	_tip.add_theme_color_override("font_color", Color(0.95, 0.85, 0.55))
 	_tip.add_theme_font_size_override("font_size", 13)
 	_tip.visible = false
 	col.add_child(_tip)
+
+	# マウスや指だけで操作できるように、左端にボタンを並べる
+	var tools := GridContainer.new()
+	tools.columns = 2
+	tools.position = Vector2(8, 52)
+	root.add_child(tools)
+	var list := [["メニュー", game.request_menu], ["停止/再開", game.toggle_pause], ["速く", game.change_speed.bind(0.5)],
+		["遅く", game.change_speed.bind(-0.5)], ["拡大", game.zoom_step.bind(1.25)], ["縮小", game.zoom_step.bind(0.8)],
+		["全軍", game.select_army], ["手すき農民", game._next_idle], ["解除", game.cancel], ["説明", toggle_help], ["保存", game.save_game], ["音", game.cycle_sound]]
+	for item: Array in list:
+		var b := _tool(tools, item[0])
+		b.pressed.connect(item[1])
+	for item: Array in [["まとめて", func(on: bool) -> void: game.many = on], ["無限訓練", func(on: bool) -> void: game.endless = on]]:
+		var t := _tool(tools, item[0])
+		t.toggle_mode = true
+		t.toggled.connect(item[1])
+	if game.touch:
+		_box_button = _tool(tools, "範囲選択")
+		_box_button.toggle_mode = true
+		_box_button.toggled.connect(func(on: bool) -> void: game.box_mode = on)
 
 	_msg = Label.new()
 	_msg.set_anchors_preset(Control.PRESET_TOP_WIDE)
@@ -137,7 +158,11 @@ func setup(g) -> void:
 	_help.visible = false
 	root.add_child(_help)
 	var h := Label.new()
-	h.text = """【操作】
+	h.text = """【スマホ】
+タップ … 選択 / 命令 (兵をもう一度タップで同じ兵種)    なぞる … 画面移動
+2本指 … 拡大縮小    左の「範囲選択」を押してなぞる … まとめて選択
+
+【PC】
 左クリック / ドラッグ … 選択   (ダブルクリック: 画面内の同じ兵種)
 右クリック … 移動・攻撃・採集・建築   右ドラッグ … 向きを決めて移動
 A → クリック … 攻撃移動    S … 停止    H … その場を守る
@@ -180,6 +205,20 @@ F2 … 効果音   F3 … 音楽   F5 … 保存   F9 … 読み込み
 	_build_minimap_base()
 
 
+func _order_word() -> String:
+	return "タップ" if game.touch else "右クリック"
+
+
+func _tool(box: Node, text: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(92, 40 if game.touch else 34)
+	b.add_theme_font_size_override("font_size", 14)
+	b.focus_mode = Control.FOCUS_NONE
+	box.add_child(b)
+	return b
+
+
 func show_result(won: bool) -> void:
 	var sim: Sim = game.sim
 	var box := VBoxContainer.new()
@@ -191,7 +230,7 @@ func show_result(won: bool) -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 	var body := Label.new()
-	var t := "戦った時間  %02d:%02d\n倒した敵  %d\n失った味方  %d\n味方の兵の最大数  %d" % [int(sim.time) / 60, int(sim.time) % 60, sim.kills[game.my], sim.kills[1 - game.my], sim.peak[game.my]]
+	var t := "戦った時間  %02d:%02d\n倒した敵  %d\n失った味方  %d\n味方の兵の最大数  %d" % [int(sim.time) / 60, int(sim.time) % 60, sim.kills[game.my], sim.lost[game.my], sim.peak[game.my]]
 	if game.waves != null:
 		t += "\nしのいだ波  %d / %d" % [game.waves.wave if won else maxi(0, game.waves.wave - 1), game.waves.TOTAL]
 	body.text = t
@@ -300,8 +339,8 @@ func _button(text: String, tip: String, action: Callable, enabled := true, art_n
 		b.icon = game.art.icon(art_name)
 		b.expand_icon = true
 		b.add_theme_constant_override("icon_max_width", 24)
-	b.custom_minimum_size = Vector2(118, 34)
-	b.add_theme_font_size_override("font_size", 13)
+	b.custom_minimum_size = Vector2(114, 46) if game.touch else Vector2(138, 44)
+	b.add_theme_font_size_override("font_size", 14)
 	b.focus_mode = Control.FOCUS_NONE
 	b.disabled = not enabled
 	b.pressed.connect(func() -> void:
@@ -346,7 +385,7 @@ func _rebuild_buttons() -> void:
 				for res: int in Defs.TRADABLE:
 					var tip := "%s100を金%dで売る" % [Defs.RES_NAMES[res], Defs.SELL_GOLD] if sell else "金%dで%s100を買う" % [Defs.BUY_GOLD, Defs.RES_NAMES[res]]
 					_button("%s %s" % [Defs.RES_NAMES[res], "を売る" if sell else "を買う"], tip + "   (Shift=5回)", game.trade.bind(b, res, sell))
-				if sell:
+				if sell and _buttons.columns == 6:
 					_buttons.add_child(Control.new())  # 買うボタンを次の段にそろえる
 		if b.type == Defs.MINE:
 			_button("5人出す", "鉱山から農民を出す", game.leave.bind(b))
@@ -396,6 +435,8 @@ func update(delta: float) -> void:
 	if raining != _was_raining:
 		_was_raining = raining
 		say("雨が降ってきた。銃が当たりにくくなる" if raining else "雨が上がった", 4.0)
+	if _box_button != null:
+		_box_button.set_pressed_no_signal(game.box_mode)
 	_rain.visible = raining
 	if raining:
 		_rain.queue_redraw()
@@ -419,9 +460,13 @@ func update(delta: float) -> void:
 		var peace := ""
 		if sim.time < sim.peace:
 			peace = "  平和あと%d秒" % int(sim.peace - sim.time)
-		_top.text = "%s    人口 %d/%d    %s  x%.1f%s%s%s   [F1]説明" % ["   ".join(parts), sim.pop[game.my], sim.pop_cap[game.my], clock, game.speed, "  【停止中】" if game.paused else "", peace, warn]
+		_top.text = "%s    人口 %d/%d    %s  x%.1f%s%s%s" % ["   ".join(parts), sim.pop[game.my], sim.pop_cap[game.my], clock, game.speed, "  【停止中】" if game.paused else "", peace, warn]
 	else:
-		_top.text = "大会戦   味方 %d 人 (撃破 %d)    敵 %d 人 (撃破 %d)    %s  x%.1f%s   [F1]説明" % [sim.pop[game.my], sim.kills[game.my], sim.pop[1 - game.my], sim.kills[1 - game.my], clock, game.speed, "  【停止中】" if game.paused else ""]
+		var enemies := 0
+		for t in sim.teams:
+			if t != game.my:
+				enemies += sim.pop[t]
+		_top.text = "大会戦   味方 %d 人    敵 %d 人    倒した %d / 失った %d    %s  x%.1f%s" % [sim.pop[game.my], enemies, sim.kills[game.my], sim.lost[game.my], clock, game.speed, "  【停止中】" if game.paused else ""]
 
 	var b: Sim.Building = game.view.sel_building
 	var sel: Dictionary = game.view.selection
@@ -430,15 +475,15 @@ func update(delta: float) -> void:
 		var d: Dictionary = Defs.BUILDINGS[b.type]
 		var t := "%s (%s)\n耐久 %d / %d" % [d["name"], Defs.TEAM_NAMES[b.team], int(b.hp), int(d["hp"])]
 		if not b.done:
-			t += "\n建設中 %d%%\n農民を選んで右クリックで建築" % int(b.progress / d["work"] * 100.0)
+			t += "\n建設中 %d%%\n農民を選んで%sで建築" % [int(b.progress / d["work"] * 100.0), _order_word()]
 		if b.type == Defs.MINE:
-			t += "\n%sの鉱山  作業員 %d/15\n農民を右クリックで送る" % [Defs.RES_NAMES[b.res], b.miners.size()]
+			t += "\n%sの鉱山  作業員 %d/15\n農民を%sで送る" % [Defs.RES_NAMES[b.res], b.miners.size(), _order_word()]
 		if not b.queue.is_empty():
 			t += "\n訓練中: %s (残り%d人)" % [Defs.UNITS[b.queue[0]]["name"], b.queue.size()]
 			if sim.pop[b.team] >= sim.pop_cap[b.team]:
 				t += "\n人口の上限。民家を建てよう"
 		if b.done and not d["trains"].is_empty():
-			t += "\n右クリックで集合地点"
+			t += "\n%sで集合地点" % _order_word()
 		_info.text = t
 		key = "b%d_%s_%d_%s" % [b.id, b.done, b.endless, str(sim.upgrades[game.my])]
 	elif not sel.is_empty():

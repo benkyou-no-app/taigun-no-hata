@@ -13,7 +13,7 @@ const Waves := preload("res://waves.gd")
 const Net := preload("res://net.gd")
 const Lockstep := preload("res://lockstep.gd")
 
-const NET_VERSION := 3  # ルールや命令を変えたら増やす
+const NET_VERSION := 4  # ルールや命令を変えたら増やす
 
 var my := 0              # 自分の陣営 (0=蒼, 1=紅)
 var online: Lockstep
@@ -48,6 +48,15 @@ var _difficulty := 1
 var _peace := 0
 var _resources := 1
 
+var touch := false       # 指で操作している
+var many := false        # 「まとめて」ボタン(Shiftと同じ)
+var endless := false     # 「無限訓練」ボタン(Ctrlと同じ)
+var box_mode := false    # 指でなぞって範囲選択する
+var _touches := {}       # 指の番号 -> 画面上の位置
+var _tap_from := Vector2.ZERO
+var _tap_moved := false
+var _turn_note: CanvasLayer
+
 
 func _ready() -> void:
 	sound = Sound.new()
@@ -62,8 +71,26 @@ func _ready() -> void:
 		t.game = self
 		add_child(t)
 	else:
+		if OS.has_feature("web_android") or OS.has_feature("web_ios") or OS.has_feature("mobile"):
+			_enable_touch()
 		sound.start_music()
 		show_menu()
+
+
+## 指で操作する端末では、ボタンと文字を大きくする
+func _enable_touch() -> void:
+	touch = true
+	get_window().content_scale_factor = 1.25
+	if hud != null:
+		hud.queue_free()
+		hud = Hud.new()
+		add_child(hud)
+		hud.setup(self)
+
+
+func _input(e: InputEvent) -> void:
+	if e is InputEventScreenTouch and e.pressed and not touch:
+		_enable_touch()
 
 
 # ───────────── メニュー ─────────────
@@ -91,7 +118,7 @@ func show_menu() -> void:
 	frame.add_child(box)
 	var title := Label.new()
 	title.text = "大軍の旗"
-	title.add_theme_font_size_override("font_size", 64)
+	title.add_theme_font_size_override("font_size", 44 if touch else 64)
 	title.add_theme_color_override("font_color", Color(0.96, 0.85, 0.5))
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_color_override("font_outline_color", Color(0.25, 0.1, 0.03))
@@ -104,10 +131,14 @@ func show_menu() -> void:
 	_option(box, "敵の強さ", ["やさしい", "ふつう", "つよい"], _difficulty, func(i: int) -> void: _difficulty = i)
 	_option(box, "平和時間", ["5分", "10分", "20分"], _peace, func(i: int) -> void: _peace = i)
 	_option(box, "初期資源", ["少ない", "ふつう", "多い"], _resources, func(i: int) -> void: _resources = i)
+	# スマホは画面が低いので、ボタンを2列に並べる
+	var buttons := GridContainer.new()
+	buttons.columns = 2 if touch else 1
+	box.add_child(buttons)
 	for item: Array in [["国づくりをして戦う", func() -> void: start_campaign()],
 			["防衛戦 (10の波をしのぐ)", func() -> void: start_defense()],
 			["つづきから (保存した戦い)", load_game],
-			["オンライン対戦 (2人)", show_lobby],
+			["オンライン対戦 (2〜4人)", show_lobby],
 			["大会戦 (3000人)", func() -> void: start_battle(1500)],
 			["大会戦・軽量版 (1200人)", func() -> void: start_battle(600)],
 			["終了", func() -> void: get_tree().quit()]]:
@@ -115,10 +146,11 @@ func show_menu() -> void:
 			continue
 		var b := Button.new()
 		b.text = item[0]
-		b.custom_minimum_size = Vector2(0, 40)
+		b.custom_minimum_size = Vector2(0, 48 if touch else 40)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.disabled = item[0].begins_with("つづき") and not FileAccess.file_exists(save_path)
 		b.pressed.connect(item[1])
-		box.add_child(b)
+		buttons.add_child(b)
 
 
 func _option(box: VBoxContainer, label: String, items: Array, current: int, changed: Callable) -> void:
@@ -159,6 +191,10 @@ func _end_game() -> void:
 	_net_lost = false
 	_build_type = -1
 	_attack_move = false
+	box_mode = false
+	many = false
+	endless = false
+	_touches.clear()
 	_over_shown = false
 	_drag_from = Vector2.INF
 	_order_from = Vector2.INF
@@ -183,18 +219,22 @@ func show_lobby() -> void:
 
 func start_online(config: Dictionary, net: Net) -> void:
 	_end_game()
-	my = 0 if net.is_host else 1
+	my = config["you"]
+	var players: int = config["players"]
 	sim = Sim.new()
 	if config["mode"] == 0:
 		sim.peace = config["peace"]
-		sim.setup_campaign(config["seed"], config["res"])
+		sim.setup_campaign(config["seed"], config["res"], players)
 		_start_view(sim.world.center(sim.world.starts[my].x, sim.world.starts[my].y), 1.0)
 	else:
-		sim.setup_battle(config["seed"], 600)
-		var side := Vector2(1, -1).normalized() * (380.0 if my == 0 else -380.0)
-		_start_view(Vector2.ONE * World.SIZE * 0.5 - side, 0.6)
+		sim.setup_battle(config["seed"], 600 if players == 2 else 350, players)
+		var mid := Vector2.ZERO
+		var mine := sim.units.filter(func(u: Sim.Unit) -> bool: return u.team == my)
+		for u: Sim.Unit in mine:
+			mid += u.pos
+		_start_view(mid / maxi(1, mine.size()), 0.6)
 	online = Lockstep.new()
-	online.setup(sim, net, my)
+	online.setup(sim, net, my, players)
 	hud.say("対戦開始！ あなたは%sです" % Defs.TEAM_NAMES[my], 6.0)
 
 
@@ -218,7 +258,7 @@ func start_campaign(seed_value := -1) -> void:
 	ai = Ai.new()
 	ai.setup(sim, 1, _difficulty)
 	_start_view(sim.world.center(sim.world.starts[0].x, sim.world.starts[0].y), 1.0)
-	hud.say("農民を働かせて国を作ろう  (F1で説明)", 6.0)
+	hud.say("農民を働かせて国を作ろう  (%sで説明)" % ("「説明」ボタン" if touch else "F1"), 6.0)
 
 
 func start_defense(seed_value := -1) -> void:
@@ -315,7 +355,30 @@ func _start_view(at: Vector2, zoom: float) -> void:
 
 # ───────────── 進行 ─────────────
 
+## スマホを縦に持っていたら、横向きをお願いする
+func _update_turn_note() -> void:
+	var size := get_window().size
+	var tall := touch and size.y > size.x
+	if tall and _turn_note == null:
+		_turn_note = CanvasLayer.new()
+		_turn_note.layer = 10
+		add_child(_turn_note)
+		var back := ColorRect.new()
+		back.color = Color(0.08, 0.05, 0.03)
+		back.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_turn_note.add_child(back)
+		var label := Label.new()
+		label.text = "画面を横向きにしてください"
+		label.add_theme_font_size_override("font_size", 40)
+		label.set_anchors_preset(Control.PRESET_FULL_RECT)
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		back.add_child(label)
+	if _turn_note != null:
+		_turn_note.visible = tall
+
 func _process(delta: float) -> void:
+	_update_turn_note()
 	if sim == null:
 		return
 	delta = minf(delta, 0.1)
@@ -362,10 +425,12 @@ func _online_step(delta: float) -> void:
 		view.sel_building = null
 		groups.clear()
 		art.update_ground(sim.world, 0, 0, World.N, World.N)
+	while not online.newly_left.is_empty():
+		hud.say("%sの人が抜けました" % Defs.TEAM_NAMES[online.newly_left.pop_front()], 5.0)
 	if online.net.state != "connected":
 		if not _net_lost and sim.winner < 0:
 			_net_lost = true
-			hud.say("相手との接続が切れました  (Escでメニュー)", 9999.0)
+			hud.say("相手との接続が切れました  (「メニュー」で戻る)", 9999.0)
 	elif online.waiting > 1.0:
 		hud.say("相手を待っています…", 0.3)
 
@@ -404,6 +469,8 @@ func _events() -> void:
 			"capture":
 				if e[2] != my:
 					hud.say("農民か大砲が敵に奪われた！")
+			"out" when sim.teams > 2 and sim.winner < 0:
+				hud.say("あなたの国は滅んだ。このまま観戦できます" if e[1] == my else "%sが滅んだ" % Defs.TEAM_NAMES[e[1]], 6.0)
 			"warn" when online == null:
 				hud.say(e[1], 5.0)
 				sound.play("horn")
@@ -419,7 +486,7 @@ func _scroll(delta: float) -> void:
 		dir.y -= 1
 	if Input.is_key_pressed(KEY_DOWN) or (Input.is_key_pressed(KEY_S) and view.selection.is_empty()):
 		dir.y += 1
-	if DisplayServer.window_is_focused() and _drag_from == Vector2.INF:
+	if not touch and DisplayServer.window_is_focused() and _drag_from == Vector2.INF:
 		var m := get_viewport().get_mouse_position()
 		var s := get_viewport_rect().size
 		if m.x >= 0 and m.y >= 0 and m.x <= s.x and m.y <= s.y:
@@ -448,7 +515,11 @@ func _prune_selection() -> void:
 func _unhandled_input(e: InputEvent) -> void:
 	if sim == null:
 		return
-	if e is InputEventMouseButton:
+	if e is InputEventScreenTouch or e is InputEventScreenDrag:
+		_touch(e)
+	elif touch and e is InputEventMouse and e.device == InputEvent.DEVICE_ID_EMULATION:
+		return  # 指の操作は上で処理するので、まねたマウス操作は使わない
+	elif e is InputEventMouseButton:
 		_mouse_button(e)
 	elif e is InputEventMouseMotion:
 		var p := _to_world(e.position)
@@ -511,6 +582,159 @@ func _mouse_button(e: InputEventMouseButton) -> void:
 			view.arrow = []
 
 
+# ───────────── 指の操作 ─────────────
+# 1本指: タップで選択・命令、なぞると画面移動(範囲選択中は枠)。2本指: 拡大縮小と移動
+
+func _touch(e: InputEvent) -> void:
+	if e is InputEventScreenTouch:
+		if e.pressed:
+			_touches[e.index] = e.position
+			if _touches.size() == 1:
+				_tap_from = e.position
+				_tap_moved = false
+				if _build_type == Defs.WALL:
+					_wall_from = sim.world.tile_of(_to_world(e.position))
+				elif box_mode:
+					_drag_from = _to_world(e.position)
+			else:
+				_tap_moved = true
+				_wall_from = Vector2i(-1, -1)
+				_drag_from = Vector2.INF
+				view.drag_rect = Rect2()
+		elif _touches.has(e.index):
+			if _touches.size() == 1:
+				_touch_end(_to_world(e.position))
+			_touches.erase(e.index)
+	elif _touches.has(e.index):
+		var before: Vector2 = _touches[e.index]
+		_touches[e.index] = e.position
+		if _touches.size() == 1:
+			if e.position.distance_to(_tap_from) > 16.0:
+				_tap_moved = true
+			if _wall_from.x >= 0:
+				return
+			if _drag_from != Vector2.INF:
+				view.drag_rect = Rect2(_drag_from, _to_world(e.position) - _drag_from).abs()
+			elif _tap_moved:
+				cam.position -= (e.position - before) / cam.zoom.x
+		else:
+			for k: int in _touches:
+				if k == e.index:
+					continue
+				var other: Vector2 = _touches[k]
+				var mid: Vector2 = (e.position + other) * 0.5
+				cam.position -= (mid - (before + other) * 0.5) / cam.zoom.x
+				var old := before.distance_to(other)
+				if old > 10.0:
+					_zoom(e.position.distance_to(other) / old, _to_world(mid))
+				break
+
+
+func _touch_end(p: Vector2) -> void:
+	if _wall_from.x >= 0:
+		place_wall(_wall_from, sim.world.tile_of(p))
+		_build_type = -1
+		_wall_from = Vector2i(-1, -1)
+	elif _drag_from != Vector2.INF and _tap_moved:
+		_select(Rect2(_drag_from, p - _drag_from).abs(), false)
+		box_mode = false
+	elif not _tap_moved:
+		_tap(p)
+	_drag_from = Vector2.INF
+	view.drag_rect = Rect2()
+
+
+## タップ: 味方の兵なら選ぶ(もう一度で同じ兵種)。選んでいる時は、そこへの命令
+func _tap(p: Vector2) -> void:
+	if _build_type >= 0:
+		_place(p, false)
+		return
+	if _attack_move:
+		_attack_move = false
+		issue(["move", _ids(view.selection.keys()), p, Vector2.ZERO, true, -1])
+		view.markers.append([p, 0.6, Color(1, 0.4, 0.3)])
+		return
+	var own := unit_at(p, my)
+	if own != null:
+		if view.selection.size() == 1 and view.selection.has(own):
+			_select_same(p)
+		else:
+			view.selection.clear()
+			view.sel_building = null
+			view.selection[own] = true
+		return
+	var b := building_at(p)
+	var has_peasant := view.selection.keys().any(func(u: Sim.Unit) -> bool: return u.type == Defs.PEASANT)
+	if b != null and (view.selection.is_empty() or (b.team == my and not has_peasant)):
+		view.selection.clear()
+		view.sel_building = b
+	elif not view.selection.is_empty() or view.sel_building != null:
+		command_at(p)
+
+
+# ───────────── 画面のボタン ─────────────
+
+func toggle_pause() -> void:
+	if online != null:
+		issue(["pause"])
+	else:
+		paused = not paused
+		if not paused:
+			hud.say("", 0.0)
+
+
+func change_speed(d: float) -> void:
+	speed = 1.0 if online != null else clampf(speed + d, 0.5, 3.0)
+
+
+## 音あり → 音楽なし → 全部なし の順に切り替える
+func cycle_sound() -> void:
+	if sound.muted:
+		sound.muted = false
+		if not sound.music_on:
+			sound.toggle_music()
+		hud.say("効果音と音楽あり", 1.5)
+	elif sound.music_on:
+		sound.toggle_music()
+		hud.say("音楽なし", 1.5)
+	else:
+		sound.muted = true
+		hud.say("音なし", 1.5)
+
+
+func zoom_step(f: float) -> void:
+	_zoom(f, cam.position)
+
+
+func select_army() -> void:
+	view.selection.clear()
+	view.sel_building = null
+	for u in sim.units:
+		if u.team == my and not u.dead and not u.hidden and u.type != Defs.PEASANT:
+			view.selection[u] = true
+	if view.selection.is_empty():
+		hud.say("まだ兵がいない", 1.5)
+
+
+## 建設・攻撃移動・選択を順に取り消す
+func cancel() -> void:
+	box_mode = false
+	if _build_type >= 0 or _attack_move:
+		_build_type = -1
+		_attack_move = false
+	else:
+		view.selection.clear()
+		view.sel_building = null
+
+
+func request_menu() -> void:
+	if Time.get_ticks_msec() - _esc_at < 3000 or sim.winner >= 0:
+		show_menu()
+	else:
+		_esc_at = Time.get_ticks_msec()
+		hud.say("もう一度押すとメニューへ戻ります", 3.0)
+
+
 func _zoom(f: float, at: Vector2) -> void:
 	var old := cam.zoom.x
 	var z := clampf(old * f, 0.3, 2.5)
@@ -518,11 +742,12 @@ func _zoom(f: float, at: Vector2) -> void:
 	cam.zoom = Vector2(z, z)
 
 
-func unit_at(p: Vector2, team := -1) -> Sim.Unit:
+func unit_at(p: Vector2, team := -1, not_team := -1) -> Sim.Unit:
 	var best: Sim.Unit = null
-	var best_d := 18.0 * 18.0
+	var reach := maxf(20.0, (32.0 if touch else 24.0) / cam.zoom.x)
+	var best_d := reach * reach
 	for u in sim.units:
-		if u.dead or u.hidden or (team >= 0 and u.team != team):
+		if u.dead or u.hidden or (team >= 0 and u.team != team) or u.team == not_team:
 			continue
 		var d := p.distance_squared_to(u.pos + Vector2(0, -10))
 		if d < best_d:
@@ -592,7 +817,7 @@ func command_at(p: Vector2, facing := Vector2.ZERO) -> void:
 		return
 	sound.play("order")
 	var color := Color(0.4, 1.0, 0.5)
-	var enemy := unit_at(p, 1 - my)
+	var enemy := unit_at(p, -1, my)
 	var target := building_at(p)
 	var w := sim.world
 	var t := w.tile_of(p)
@@ -651,12 +876,14 @@ func stop(hold: bool) -> void:
 
 func begin_attack_move() -> void:
 	_attack_move = true
-	hud.say("攻撃移動: 行き先を左クリック", 2.0)
+	hud.say("攻撃移動: 行き先を%s" % ("タップ" if touch else "左クリック"), 2.0)
 
 
 func start_build(type: int) -> void:
 	_build_type = type
 	_attack_move = false
+	if touch:
+		hud.say("建てる場所を%s" % ("なぞる" if type == Defs.WALL else "タップ"), 3.0)
 	if type == Defs.MINE:
 		hud.say("鉱床(金・鉄・石炭の岩)の上に建てる", 3.0)
 
@@ -719,13 +946,13 @@ func place_wall(a: Vector2i, b: Vector2i) -> int:
 
 
 func train(b: Sim.Building, type: int) -> void:
-	if Input.is_key_pressed(KEY_CTRL):
+	if endless or Input.is_key_pressed(KEY_CTRL):
 		issue(["endless", b.id, type])
 		return
 	if not _affordable(Defs.UNITS[type]["cost"]):
 		hud.say("資源が足りない", 1.5)
 		return
-	issue(["train", b.id, type, 20 if Input.is_key_pressed(KEY_SHIFT) else 1])
+	issue(["train", b.id, type, 20 if many or Input.is_key_pressed(KEY_SHIFT) else 1])
 
 
 func cancel_queue(b: Sim.Building) -> void:
@@ -737,7 +964,7 @@ func leave(b: Sim.Building) -> void:
 
 
 func trade(b: Sim.Building, res: int, sell: bool) -> void:
-	var lots := 5 if Input.is_key_pressed(KEY_SHIFT) else 1
+	var lots := 5 if many or Input.is_key_pressed(KEY_SHIFT) else 1
 	if issue(["trade", b.id, res, sell, lots]) == 0:
 		hud.say("金が足りない" if not sell else "売る資源が足りない", 1.5)
 
@@ -783,16 +1010,11 @@ func _key(e: InputEventKey) -> void:
 				form(k - KEY_1)
 	match k:
 		KEY_SPACE:
-			if online != null:
-				issue(["pause"])
-			else:
-				paused = not paused
-				if not paused:
-					hud.say("", 0.0)
+			toggle_pause()
 		KEY_EQUAL, KEY_PLUS, KEY_KP_ADD, KEY_SEMICOLON:
-			speed = 1.0 if online != null else minf(3.0, speed + 0.5)
+			change_speed(0.5)
 		KEY_MINUS, KEY_KP_SUBTRACT:
-			speed = 1.0 if online != null else maxf(0.5, speed - 0.5)
+			change_speed(-0.5)
 		KEY_F1:
 			hud.toggle_help()
 		KEY_F2:
@@ -806,23 +1028,12 @@ func _key(e: InputEventKey) -> void:
 		KEY_PERIOD:
 			_next_idle()
 		KEY_COMMA:
-			view.selection.clear()
-			view.sel_building = null
-			for u in sim.units:
-				if u.team == my and not u.dead and u.type != Defs.PEASANT:
-					view.selection[u] = true
+			select_army()
 		KEY_ESCAPE:
-			if _build_type >= 0 or _attack_move:
-				_build_type = -1
-				_attack_move = false
-			elif not view.selection.is_empty() or view.sel_building != null:
-				view.selection.clear()
-				view.sel_building = null
-			elif Time.get_ticks_msec() - _esc_at < 3000 or sim.winner >= 0:
-				show_menu()
+			if _build_type >= 0 or _attack_move or not view.selection.is_empty() or view.sel_building != null:
+				cancel()
 			else:
-				_esc_at = Time.get_ticks_msec()
-				hud.say("もう一度 Esc でメニューへ (F5で保存できます)", 3.0)
+				request_menu()
 
 
 func _next_idle() -> void:

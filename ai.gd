@@ -219,7 +219,7 @@ func _tactics(army: Array) -> void:
 	if sim.time < sim.peace:
 		return
 	var home := sim.world.center(sim.world.starts[team].x, sim.world.starts[team].y)
-	var threat := sim.nearest_unit(home, 1 - team, 800.0)
+	var threat := sim.nearest_enemy(home, team, 800.0)
 	if threat != null:
 		var defenders: Array = []
 		for u: Sim.Unit in army:

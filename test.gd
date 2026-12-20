@@ -425,7 +425,10 @@ func _net_tests() -> void:
 
 	_check(Net.order_candidates([["1.1.1.1", 5], ["192.168.0.2", 5]], "1.1.1.1")[0][0] == "192.168.0.2", "同じ回線なら家の中の住所を先に試す")
 
+	_four_tests()
+
 	# 公開サーバーを使わずに、PC内の住所で直接つなぐ
+	a.is_host = true
 	for n: RefCounted in [a, b]:
 		n._conn = ENetConnection.new()
 		n._conn.create_host_bound("127.0.0.1", 0, 8, 2)
@@ -435,10 +438,11 @@ func _net_tests() -> void:
 	for i in 300:
 		a._enet_step()
 		b._enet_step()
-		if a.state == "connected" and b.state == "connected":
+		if a.guest_count() == 1 and b.state == "connected":
 			break
 		OS.delay_msec(5)
-	_check(a.state == "connected" and b.state == "connected", "2台が直接つながる")
+	_check(a.guest_count() == 1 and b.state == "connected", "2台が直接つながる")
+	a.lock()
 
 	var sims: Array = []
 	var steps: Array = []
@@ -473,6 +477,81 @@ func _net_tests() -> void:
 	a.close()
 
 
+## 4つの国: 拠点の行き来、滅亡と勝敗、4台の同期と途中退出
+func _four_tests() -> void:
+	var four := Sim.new()
+	four.setup_campaign(3, 1500, 4)
+	var linked := true
+	for t in range(1, 4):
+		var s := four.world.starts[t]
+		var a0 := four.world.starts[0]
+		var dist := four.world.field_to(four.world.idx(s.x, s.y + 4))
+		linked = linked and dist[four.world.idx(a0.x, a0.y + 4)] < (1 << 28)
+		four.world.budget = 3
+	_check(linked and four.pop == [18, 18, 18, 18], "4つの国の地図: 拠点がつながり、農民が18人ずついる")
+	for t in [1, 2]:
+		four.damage_building(four.buildings[t], 1e9, 0)
+	_run(four, 1.1)
+	_check(four.out == [false, true, true, false] and four.winner < 0 and four.pop[1] == 0, "町を失った国は消え、残りで続く")
+	four.damage_building(four.building_by_id(four.buildings.filter(func(b: Sim.Building) -> bool: return b.team == 3)[0].id), 1e9, 0)
+	_run(four, 1.1)
+	_check(four.winner == 0, "最後に残った国が勝ち")
+
+	var Net: GDScript = load("res://net.gd")
+	var Lockstep: GDScript = load("res://lockstep.gd")
+	var nets: Array = []
+	for i in 4:
+		var n: RefCounted = Net.new()
+		n.is_host = i == 0
+		n._conn = ENetConnection.new()
+		n._conn.create_host_bound("127.0.0.1", 0, 8, 2)
+		n.state = "signaling"
+		nets.append(n)
+	for i in range(1, 4):
+		nets[i].state = "punching"
+		nets[i]._candidates = [["127.0.0.1", nets[0]._conn.get_local_port()]]
+		nets[i]._try_next(false)
+		for k in 300:
+			for n: RefCounted in nets:
+				n._enet_step()
+			if nets[0].guest_count() == i:
+				break
+			OS.delay_msec(5)
+	_check(nets[0].guest_count() == 3, "参加者3人が同じ部屋につながる")
+	nets[0].lock()
+	var sims: Array = []
+	var steps: Array = []
+	for t in 4:
+		var s := Sim.new()
+		s.setup_campaign(5, 5000, 4)
+		sims.append(s)
+		var l: RefCounted = Lockstep.new()
+		l.setup(s, nets[t], t, 4)
+		steps.append(l)
+	for t in 4:
+		var s: Sim = sims[t]
+		var town: Sim.Building = s.buildings[t]
+		steps[t].issue(["train", town.id, Defs.PEASANT, 3])
+	_pump(steps, 300)
+	var sums: Array = sims.map(func(s: Sim) -> int: return s.checksum())
+	_check(steps[0].turn == 300 and sums.count(sums[0]) == 4 and steps[0].resyncs == 0, "4台の状態が同じまま進む (%dターン)" % steps[0].turn)
+	_check(range(4).all(func(t: int) -> bool: return sims[0].pop[t] > 18), "4人全員の命令が反映される %s" % str(sims[0].pop))
+	nets[2].close()
+	steps.remove_at(2)
+	sims.remove_at(2)
+	for i in 400:
+		for l: RefCounted in steps:
+			l.update(Sim.DT)
+		if steps[0].turn >= 450 and steps[1].turn >= 450 and steps[2].turn >= 450:
+			break
+		OS.delay_msec(2)
+	_pump(steps, 500)
+	sums = sims.map(func(s: Sim) -> int: return s.checksum())
+	_check(steps[0].turn == 500 and sums.count(sums[0]) == 3, "1人抜けても残り3人で続く (%dターン)" % steps[0].turn)
+	for n: RefCounted in nets:
+		n.close()
+
+
 func _pump(steps: Array, until: int) -> void:
 	for i in 4000:
 		var done := true
@@ -501,11 +580,12 @@ func _online_test() -> void:
 		await get_tree().process_frame
 		a.poll(get_process_delta_time())
 		b.poll(get_process_delta_time())
-		if (a.state == "connected" and b.state == "connected") or a.state == "failed" or b.state == "failed":
+		if (a.guest_count() == 1 and b.state == "connected") or a.state == "failed" or b.state == "failed":
 			break
 	print("  部屋を作った側: %s / %s / 外の住所を取得 %s" % [a.state, a.status, a.public_found])
 	print("  参加した側: %s / %s / 外の住所を取得 %s" % [b.state, b.status, b.public_found])
-	_check(a.state == "connected" and b.state == "connected", "公開サーバーで打ち合わせて直接つながる (%.1f秒)" % ((Time.get_ticks_msec() - start) / 1000.0))
+	_check(a.guest_count() == 1 and b.state == "connected", "公開サーバーで打ち合わせて直接つながる (%.1f秒)" % ((Time.get_ticks_msec() - start) / 1000.0))
+	a.lock()
 	b.send(["x", 1])
 	for i in 100:
 		await get_tree().process_frame
@@ -513,7 +593,7 @@ func _online_test() -> void:
 		b.poll(0.016)
 		if not a.inbox.is_empty():
 			break
-	_check(a.inbox == [["x", 1]], "つないだ道でデータが届く")
+	_check(a.inbox == [[1, ["x", 1]]], "つないだ道でデータが届く")
 	b.close()
 	a.close()
 	print("RESULT: %s" % ("OK" if _fails == 0 else "NG"))
@@ -538,11 +618,12 @@ func _online_ui_test(dir: String) -> void:
 	for i in 300:
 		a._enet_step()
 		b._enet_step()
-		if a.state == "connected" and b.state == "connected":
+		if a.guest_count() == 1 and b.state == "connected":
 			break
 		OS.delay_msec(5)
+	a.lock()
 	# 画面のある側が「参加した人」(紅)になる
-	var config := {"version": game.NET_VERSION, "mode": 0, "seed": 4, "peace": 300.0, "res": 1500}
+	var config := {"version": game.NET_VERSION, "mode": 0, "seed": 4, "peace": 300.0, "res": 1500, "you": 1, "players": 2}
 	var peer_sim := Sim.new()
 	peer_sim.peace = 300.0
 	peer_sim.setup_campaign(4, 1500)
@@ -567,6 +648,88 @@ func _online_ui_test(dir: String) -> void:
 	await _save(dir, "online.png")
 	a.close()
 	await _frames(60)
+	await _touch_test(dir)
+
+
+## 指の操作と4つの国の画面
+func _touch_test(dir: String) -> void:
+	game.touch = true
+	get_window().content_scale_factor = 1.25
+	game.show_menu()
+	await _frames(20)
+	await _save(dir, "touch_menu.png")
+	game.show_lobby()
+	await _frames(20)
+	await _save(dir, "touch_lobby.png")
+	game.start_campaign(1)
+	game.ai = null
+	await _frames(20)
+	var sim: Sim = game.sim
+	var first: Sim.Unit = sim.units[0]
+	var screen := func(p: Vector2) -> Vector2: return get_viewport().get_canvas_transform() * p
+	await _tap(screen.call(first.pos + Vector2(0, -8)))
+	_check(game.view.selection.size() == 1, "タップで1人選べる")
+	var goal: Vector2 = sim.world.nearest_open(first.pos + Vector2(-200, 60))
+	await _tap(screen.call(goal))
+	await _frames(5)
+	_check(game.view.selection.keys()[0].order == Sim.MOVE, "選んでから地面をタップで移動")
+	var cam_before: Vector2 = game.cam.position
+	await _finger(0, Vector2(500, 300), true)
+	await _slide(0, Vector2(500, 300), Vector2(400, 260))
+	await _finger(0, Vector2(400, 260), false)
+	_check(game.cam.position.distance_to(cam_before) > 50.0, "指でなぞると画面が動く")
+	var zoom_before: float = game.cam.zoom.x
+	await _finger(0, Vector2(400, 300), true)
+	await _finger(1, Vector2(600, 300), true)
+	await _slide(1, Vector2(600, 300), Vector2(750, 300))
+	await _finger(1, Vector2(750, 300), false)
+	await _finger(0, Vector2(400, 300), false)
+	_check(game.cam.zoom.x > zoom_before * 1.2, "2本指で拡大できる")
+	game.cam.zoom = Vector2.ONE
+	game.cam.position = sim.world.center(sim.world.starts[0].x, sim.world.starts[0].y)
+	await _frames(5)
+	game.cancel()
+	game.box_mode = true
+	await _finger(0, Vector2(420, 60), true)
+	await _slide(0, Vector2(420, 60), Vector2(900, 420))
+	await _finger(0, Vector2(900, 420), false)
+	_check(game.view.selection.size() > 5, "範囲選択でまとめて選べる (%d人)" % game.view.selection.size())
+	await _save(dir, "touch_game.png")
+	var town: Sim.Building = sim.buildings[0]
+	sim.stock[0][Defs.FOOD] = 99999
+	game.many = true
+	game.train(town, Defs.PEASANT)
+	await _frames(20)
+	_check(town.queue.size() >= 10, "「まとめて」でまとめて訓練できる %s" % str(town.queue))
+	game.many = false
+	game.start_online({"version": game.NET_VERSION, "mode": 1, "seed": 9, "peace": 0.0, "res": 1500, "you": 3, "players": 4}, load("res://net.gd").new())
+	game.cam.zoom = Vector2(0.3, 0.3)
+	game.cam.position = Vector2.ONE * World.SIZE * 0.5
+	await _frames(40)
+	await _save(dir, "four.png")
+
+
+func _finger(index: int, at: Vector2, down: bool) -> void:
+	var e := InputEventScreenTouch.new()
+	e.index = index
+	e.position = at
+	e.pressed = down
+	get_viewport().push_input(e, true)
+	await _frames(2)
+
+
+func _slide(index: int, from: Vector2, to: Vector2) -> void:
+	for i in range(1, 6):
+		var e := InputEventScreenDrag.new()
+		e.index = index
+		e.position = from.lerp(to, i / 5.0)
+		get_viewport().push_input(e, true)
+		await _frames(1)
+
+
+func _tap(at: Vector2) -> void:
+	await _finger(0, at, true)
+	await _finger(0, at, false)
 
 
 func _play(peer: RefCounted, frames: int) -> void:

@@ -5,7 +5,7 @@ const Defs := preload("res://defs.gd")
 const World := preload("res://world.gd")
 
 const ATLAS_W := 1024
-const ATLAS_H := 1536
+const ATLAS_H := 3072
 const TEXEL := 2.0  # 絵の1ドット = ゲーム内2ピクセル
 
 var img: Image
@@ -26,7 +26,7 @@ var _s := Vector2i.ZERO
 func build_atlas() -> void:
 	rng.seed = 12345
 	img = Image.create_empty(ATLAS_W, ATLAS_H, false, Image.FORMAT_RGBA8)
-	for team in 2:
+	for team in Defs.MAX_TEAMS:
 		for type in Defs.UNIT_COUNT:
 			for f in 3:
 				_unit(team, type, f)
@@ -40,7 +40,7 @@ func build_atlas() -> void:
 		_rock(i)
 	for i in 4:
 		_sails(i)
-		for team in 2:
+		for team in Defs.MAX_TEAMS:
 			_flags(team, i)
 	for res in [Defs.GOLD, Defs.IRON, Defs.COAL]:
 		_deposit_icon(res)
@@ -505,7 +505,7 @@ func _misc() -> void:
 	_disc(3, 2, 3, 2, Color(1.0, 0.85, 0.3))
 	_begin("ball", 5, 5)
 	_disc(2, 2, 2.3, 2.3, Color(0.08, 0.08, 0.08))
-	for team in 2:
+	for team in Defs.MAX_TEAMS:
 		_begin("corpse%d" % team, 16, 8)
 		var coat := Defs.TEAM_COLORS[team].darkened(0.55)
 		coat.a = 0.75

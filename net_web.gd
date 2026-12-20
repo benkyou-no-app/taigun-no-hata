@@ -12,15 +12,9 @@ const TIMEOUT := 40.0
 var _ws: WebSocketPeer
 var _ws_ready := false
 var _subscribed := false
-var _pc: WebRTCPeerConnection
-var _ch: WebRTCDataChannel
-var _local := {}        # 自分の接続情報 {sdp, ice}
-var _gather := -1.0
-var _resend := 0.0
+var _links: Array = []   # 直接の道。参加者は1本、部屋を作った人は人数分
+var _guests: Array = []  # ホスト: 開通した道(番号-1の順。抜けたら null)
 var _ping := 0.0
-var _lost := 0.0
-var _answered := false
-var _rx := PackedByteArray()
 var _buf := PackedByteArray()
 
 
@@ -35,147 +29,213 @@ func join(code: String) -> void:
 	_setup(code, false)
 	_guest_id = Crypto.new().generate_random_bytes(8).hex_encode()
 	_open_broker()
-	_make_peer()
-	if _pc != null:
-		_pc.create_offer()
+	var link := _make_link(_guest_id)
+	if not link.is_empty():
+		link["pc"].create_offer()
 	state = "signaling"
 	status = "部屋を作った人の返事を待っています…"
 
 
 func close() -> void:
-	if _ch != null:
-		_ch.close()
-	if _pc != null:
-		_pc.close()
-	_ch = null
-	_pc = null
+	for link: Dictionary in _links:
+		link["ch"].close()
+		link["pc"].close()
+	_links.clear()
+	_guests.clear()
 	_close_broker()
-	_local = {}
-	_gather = -1.0
-	_answered = false
-	_lost = 0.0
-	_rx.clear()
 	super()
+
+
+func guest_count() -> int:
+	return _guests.filter(func(l: Variant) -> bool: return l != null).size()
+
+
+func lock() -> void:
+	locked = true
+	state = "connected"
+	_close_broker()
+	for link: Dictionary in _links.duplicate():
+		if not _guests.has(link):
+			_drop(link)
 
 
 func send(msg: Array) -> void:
 	if state != "connected":
+		return
+	if is_host:
+		relay(msg, 0)
+	elif not _links.is_empty():
+		_put_link(_links[0], msg)
+
+
+func send_to(slot: int, msg: Array) -> void:
+	if slot >= 1 and slot <= _guests.size() and _guests[slot - 1] != null:
+		_put_link(_guests[slot - 1], msg)
+
+
+func relay(msg: Array, except: int) -> void:
+	for i in _guests.size():
+		if _guests[i] != null and i + 1 != except:
+			_put_link(_guests[i], msg)
+
+
+func _put_link(link: Dictionary, msg: Array) -> void:
+	var ch: WebRTCDataChannel = link["ch"]
+	if ch.get_ready_state() != WebRTCDataChannel.STATE_OPEN:
 		return
 	var data := var_to_bytes(msg)
 	var at := 0
 	while at < data.size():
 		var part := PackedByteArray([1 if at + CHUNK < data.size() else 0])
 		part.append_array(data.slice(at, at + CHUNK))
-		_ch.put_packet(part)
+		ch.put_packet(part)
 		at += CHUNK
 
 
 func poll(delta: float) -> void:
 	if state == "idle" or state == "failed" or state == "closed":
 		return
-	if _pc != null:
-		_pc.poll()
-	if state == "connected":
-		_receive(delta)
-		return
+	if _ws != null:
+		_broker_step(delta)
+		if state == "failed":
+			return
 	_elapsed += delta
-	_broker_step(delta)
-	if state == "failed":
+	for link: Dictionary in _links.duplicate():
+		_link_step(link, delta)
+		if state == "failed" or state == "closed" or state == "idle":
+			return
+	if not is_host and state != "connected" and _elapsed > TIMEOUT:
+		var answered: bool = not _links.is_empty() and _links[0]["answered"]
+		_fail("直接つながりませんでした。どちらかの回線(ルーター)が直接通信を通さないようです" if answered else "部屋が見つかりません。コードと、相手が待っているかを確認してください")
+
+
+func _link_step(link: Dictionary, delta: float) -> void:
+	var pc: WebRTCPeerConnection = link["pc"]
+	var ch: WebRTCDataChannel = link["ch"]
+	pc.poll()
+	if link["open"]:
+		while ch.get_available_packet_count() > 0:
+			var part := ch.get_packet()
+			if part.is_empty():
+				continue
+			var rx: PackedByteArray = link["rx"]
+			rx.append_array(part.slice(1))
+			link["rx"] = rx
+			if part[0] == 0:
+				var msg: Variant = bytes_to_var(rx)
+				link["rx"] = PackedByteArray()
+				if msg is Array and not msg.is_empty():
+					inbox.append([_guests.find(link) + 1 if is_host else 0, msg])
+		var s := pc.get_connection_state()
+		link["lost"] = link["lost"] + delta if s == WebRTCPeerConnection.STATE_DISCONNECTED else 0.0
+		if ch.get_ready_state() == WebRTCDataChannel.STATE_CLOSED or s == WebRTCPeerConnection.STATE_FAILED \
+				or s == WebRTCPeerConnection.STATE_CLOSED or link["lost"] > 15.0:
+			_link_lost(link)
 		return
-	if _gather >= 0.0:
-		_gather -= delta
-		if _gather < 0.0:
-			_send_local()
+	link["age"] += delta
+	if link["gather"] >= 0.0:
+		link["gather"] -= delta
+		if link["gather"] < 0.0:
+			_send_local(link)
 	# 届かなかったときのために、参加する側は返事が来るまで送り直す
-	if not is_host and not _answered and not _local.is_empty() and _gather < 0.0:
-		_resend -= delta
-		if _resend <= 0.0:
-			_send_local()
-	if _ch != null and _ch.get_ready_state() == WebRTCDataChannel.STATE_OPEN:
-		state = "connected"
-		status = "つながりました！"
-		_close_broker()
-	elif _answered and _elapsed > TIMEOUT:
-		_fail("直接つながりませんでした。どちらかの回線(ルーター)が直接通信を通さないようです")
-	elif not is_host and not _answered and _elapsed > TIMEOUT:
-		_fail("部屋が見つかりません。コードと、相手が待っているかを確認してください")
+	if not is_host and not link["answered"] and link.has("sdp") and link["gather"] < 0.0:
+		link["resend"] -= delta
+		if link["resend"] <= 0.0:
+			_send_local(link)
+	if ch.get_ready_state() == WebRTCDataChannel.STATE_OPEN:
+		link["open"] = true
+		if is_host:
+			if _guests.size() < MAX_GUESTS and not locked:
+				_guests.append(link)
+			else:
+				_drop(link)
+		else:
+			state = "connected"
+			status = "つながりました！"
+			_close_broker()
+	elif is_host and link["age"] > TIMEOUT:
+		_drop(link)
 
 
-func _receive(delta: float) -> void:
-	while _ch.get_available_packet_count() > 0:
-		var part := _ch.get_packet()
-		if part.is_empty():
-			continue
-		_rx.append_array(part.slice(1))
-		if part[0] == 0:
-			var msg: Variant = bytes_to_var(_rx)
-			_rx.clear()
-			if msg is Array and not msg.is_empty():
-				inbox.append(msg)
-	var s := _pc.get_connection_state()
-	_lost = _lost + delta if s == WebRTCPeerConnection.STATE_DISCONNECTED else 0.0
-	if _ch.get_ready_state() == WebRTCDataChannel.STATE_CLOSED or s == WebRTCPeerConnection.STATE_FAILED \
-			or s == WebRTCPeerConnection.STATE_CLOSED or _lost > 15.0:
+func _drop(link: Dictionary) -> void:
+	link["ch"].close()
+	link["pc"].close()
+	_links.erase(link)
+
+
+func _link_lost(link: Dictionary) -> void:
+	_drop(link)
+	if not is_host:
 		state = "closed"
-		status = "相手との接続が切れました"
+		status = "部屋を作った人との接続が切れました"
+	elif not locked:
+		_guests.erase(link)
+	else:
+		var i := _guests.find(link)
+		if i >= 0:
+			_guests[i] = null
+			gone.append(i + 1)
+		if guest_count() == 0:
+			state = "closed"
+			status = "全員との接続が切れました"
 
 
 # ───────────── 直接接続(WebRTC) ─────────────
 
-func _make_peer() -> void:
-	_pc = WebRTCPeerConnection.new()
-	if _pc.initialize(ICE) != OK:
+func _make_link(id: String) -> Dictionary:
+	var pc := WebRTCPeerConnection.new()
+	if pc.initialize(ICE) != OK:
 		_fail("このブラウザは直接通信に対応していません")
-		return
-	_ch = _pc.create_data_channel("game", {"negotiated": true, "id": 1})
-	_local = {"ice": []}
-	var pc := _pc
-	var local := _local
+		return {}
+	var link := {"id": id, "pc": pc, "ch": pc.create_data_channel("game", {"negotiated": true, "id": 1}), "ice": [],
+		"gather": -1.0, "resend": 0.0, "answered": false, "open": false, "lost": 0.0, "age": 0.0, "rx": PackedByteArray()}
 	pc.session_description_created.connect(func(type: String, sdp: String) -> void:
-		local["type"] = type
-		local["sdp"] = sdp
+		link["type"] = type
+		link["sdp"] = sdp
 		pc.set_local_description(type, sdp)
-		_gather = GATHER)
+		link["gather"] = GATHER)
 	pc.ice_candidate_created.connect(func(media: String, index: int, candidate: String) -> void:
-		local["ice"].append([media, index, candidate]))
+		link["ice"].append([media, index, candidate]))
+	_links.append(link)
+	return link
 
 
-func _send_local() -> void:
-	if not _local.has("sdp") or not _subscribed:
-		_gather = 0.3
+func _send_local(link: Dictionary) -> void:
+	if not link.has("sdp") or not _subscribed:
+		link["gather"] = 0.3
 		return
-	_resend = 4.0
-	var data := {"id": _guest_id, "type": _local["type"], "sdp": _local["sdp"], "ice": _local["ice"].slice(0, 30)}
+	link["resend"] = 4.0
+	var data := {"id": link["id"], "type": link["type"], "sdp": link["sdp"], "ice": link["ice"].slice(0, 30)}
 	_mqtt_publish("g" if is_host else "h", seal(data))
 
 
 func _signal_received(data: Dictionary) -> void:
 	if not (data.get("sdp") is String and data.get("ice") is Array and data.get("id") is String):
 		return
-	if is_host and data.get("type") == "offer":
-		if _guest_id == "":
-			_guest_id = data["id"]
-			_make_peer()
-			if _pc == null or not _apply_remote(data):
+	var known: Array = _links.filter(func(l: Dictionary) -> bool: return l["id"] == data["id"])
+	if is_host and data.get("type") == "offer" and not locked:
+		if known.is_empty():
+			if _links.size() >= MAX_GUESTS:
 				return
-			_answered = true
-			_elapsed = 0.0
-			status = "相手と直接つないでいます…"
-		elif _guest_id == data["id"] and _local.has("sdp") and _gather < 0.0:
-			_send_local()  # 返事が届いていないようなので、もう一度
-	elif not is_host and data.get("type") == "answer" and data["id"] == _guest_id and not _answered:
-		if _apply_remote(data):
-			_answered = true
+			var link := _make_link(data["id"])
+			if not link.is_empty() and _apply_remote(link, data):
+				link["answered"] = true
+		elif not known[0]["open"] and known[0].has("sdp") and known[0]["gather"] < 0.0:
+			_send_local(known[0])  # 返事が届いていないようなので、もう一度
+	elif not is_host and data.get("type") == "answer" and not known.is_empty() and not known[0]["answered"]:
+		if _apply_remote(known[0], data):
+			known[0]["answered"] = true
 			_elapsed = 0.0
 			status = "相手と直接つないでいます…"
 
 
-func _apply_remote(data: Dictionary) -> bool:
-	if _pc.set_remote_description(str(data["type"]), data["sdp"]) != OK:
+func _apply_remote(link: Dictionary, data: Dictionary) -> bool:
+	var pc: WebRTCPeerConnection = link["pc"]
+	if pc.set_remote_description(str(data["type"]), data["sdp"]) != OK:
 		return false
 	for c: Variant in (data["ice"] as Array).slice(0, 40):
 		if c is Array and c.size() == 3:
-			_pc.add_ice_candidate(str(c[0]), int(c[1]), str(c[2]))
+			pc.add_ice_candidate(str(c[0]), int(c[1]), str(c[2]))
 	return true
 
 
