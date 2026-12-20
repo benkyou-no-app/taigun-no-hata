@@ -10,6 +10,9 @@ const STUN_PORT := 19302
 const LETTERS := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const PUNCH_TIMEOUT := 25.0
 const MAX_GUESTS := 3
+const OPEN_TOPIC := "taigun-nohata-open"  # コードなしで入れる部屋の掲示板
+const OPEN_EVERY := 20.0                  # 掲示し直す間隔(秒)。ntfy.shの回数制限に収める
+const SEARCH_TIME := 35.0
 
 var state := "idle"   # idle / stun / signaling / punching / connected / closed / failed
 var status := ""
@@ -18,6 +21,13 @@ var inbox: Array = [] # 届いたデータ [相手の番号, 中身]。部屋を
 var gone: Array = []  # 開始後に抜けた参加者の番号
 var locked := false   # 開始した(もう参加できない)
 var public_found := false
+var open := false     # ホスト: コードなしで誰でも入れる
+var tag := ""         # ゲームの版。違う版の部屋には入らない
+var searching := false
+
+var _code := ""
+var _found := ""
+var _open_t := 0.0
 
 var _topic := ""
 var _key := PackedByteArray()
@@ -64,6 +74,52 @@ static func clean_code(text: String) -> String:
 	return s
 
 
+## コードなしで参加: 掲示板で見つけた部屋に入る
+func find() -> void:
+	close()
+	is_host = false
+	searching = true
+	_topic = OPEN_TOPIC
+	_subscribe()
+	state = "signaling"
+	status = "空いている部屋をさがしています…"
+
+
+## 掲示板の1行。同じ版の部屋なら部屋コードを返す
+static func parse_open(text: String, version: String) -> String:
+	var parts := text.split(":")
+	if parts.size() != 3 or parts[0] != "open" or parts[1] != version:
+		return ""
+	var c := clean_code(parts[2])
+	return c if c.length() == 10 and parts[2] == c else ""
+
+
+func _message(text: String) -> void:
+	if not searching:
+		_signal_received(unseal(text))
+	elif _found == "":
+		_found = parse_open(text, tag)
+
+
+## 見つけた部屋に入る / 自分の部屋を掲示する
+func _open_step(delta: float) -> void:
+	if _found != "":
+		var c := _found
+		join(c)
+		return
+	if is_host and open and not locked and guest_count() < MAX_GUESTS:
+		_open_t -= delta
+		if _open_t <= 0.0 and _announce("open:%s:%s" % [tag, _code]):
+			_open_t = OPEN_EVERY
+	else:
+		_open_t = 0.0
+
+
+func _announce(text: String) -> bool:
+	_posts.append([_client(), text, false, OPEN_TOPIC])
+	return true
+
+
 func host(code: String) -> void:
 	_setup(code, true)
 	_subscribe()
@@ -82,6 +138,7 @@ func _setup(code: String, as_host: bool) -> void:
 	_guest_id = ""
 	is_host = as_host
 	var c := clean_code(code)
+	_code = c
 	_topic = "taigun-" + ("topic:" + c).sha256_text().left(24)
 	_key = ("key:" + c).sha256_buffer()
 
@@ -109,6 +166,9 @@ func close() -> void:
 	inbox.clear()
 	_their_addrs = []
 	_elapsed = 0.0
+	searching = false
+	_found = ""
+	_open_t = 0.0
 	state = "idle"
 
 
@@ -284,7 +344,7 @@ func _subscribe() -> void:
 
 
 func _publish(data: Dictionary) -> void:
-	_posts.append([_client(), seal(data), false])
+	_posts.append([_client(), seal(data), false, _topic])
 
 
 func _server_error(code: int) -> void:
@@ -302,7 +362,7 @@ func _http_step() -> void:
 				if p[2]:
 					_posts.remove_at(i)  # 返事を受け取り終えた
 				else:
-					c.request(HTTPClient.METHOD_POST, "/" + _topic, ["User-Agent: taigun-game"], p[1])
+					c.request(HTTPClient.METHOD_POST, "/" + p[3], ["User-Agent: taigun-game"], p[1])
 					p[2] = true
 			HTTPClient.STATUS_BODY:
 				if c.get_response_code() != 200:
@@ -322,7 +382,7 @@ func _http_step() -> void:
 	match _sub.get_status():
 		HTTPClient.STATUS_CONNECTED:
 			if not _sub_asked:
-				_sub.request(HTTPClient.METHOD_GET, "/%s/json?since=2m" % _topic, ["User-Agent: taigun-game"])
+				_sub.request(HTTPClient.METHOD_GET, "/%s/json?since=%s" % [_topic, "30s" if searching else "2m"], ["User-Agent: taigun-game"])
 				_sub_asked = true
 			else:
 				_subscribe()
@@ -338,7 +398,7 @@ func _http_step() -> void:
 				for line in lines:
 					var json: Variant = JSON.parse_string(line)
 					if json is Dictionary and json.get("event") == "message":
-						_signal_received(unseal(str(json.get("message"))))
+						_message(str(json.get("message")))
 					if _sub == null:
 						return
 		HTTPClient.STATUS_CANT_RESOLVE, HTTPClient.STATUS_CANT_CONNECT, HTTPClient.STATUS_TLS_HANDSHAKE_ERROR:
@@ -421,6 +481,7 @@ func poll(delta: float) -> void:
 		_stun_step(delta)
 	if is_host:
 		if not locked:
+			_open_step(delta)
 			_http_step()
 			if state == "failed":
 				return
@@ -430,6 +491,11 @@ func poll(delta: float) -> void:
 		_elapsed += delta
 		_http_step()
 		if state == "failed":
+			return
+		_open_step(delta)
+		if searching:
+			if _elapsed > SEARCH_TIME:
+				_fail("空いている部屋がありません。部屋を作るか、少し待ってもう一度押してください")
 			return
 		if state == "punching":
 			_try_t -= delta

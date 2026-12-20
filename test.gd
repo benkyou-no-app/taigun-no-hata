@@ -425,6 +425,7 @@ func _net_tests() -> void:
 
 	_check(Net.order_candidates([["1.1.1.1", 5], ["192.168.0.2", 5]], "1.1.1.1")[0][0] == "192.168.0.2", "同じ回線なら家の中の住所を先に試す")
 
+	_check(Net.parse_open("open:6:ABCDEFGH23", "6") == "ABCDEFGH23" and Net.parse_open("open:5:ABCDEFGH23", "6") == "" and Net.parse_open("open:6:abc", "6") == "", "掲示板は同じ版の正しい部屋だけを読む")
 	_four_tests()
 	_bot_tests()
 
@@ -622,9 +623,14 @@ func _online_test() -> void:
 	var a: RefCounted = Net.new()
 	var b: RefCounted = Net.new()
 	var code: String = Net.new_code()
+	a.tag = "test%d" % (randi() % 100000)
+	b.tag = a.tag
+	a.open = true
 	a.host(code)
-	await get_tree().create_timer(1.5).timeout
-	b.join(code)
+	for i in 300:  # 部屋ができて掲示されるまで
+		await get_tree().process_frame
+		a.poll(get_process_delta_time())
+	b.find()
 	var start := Time.get_ticks_msec()
 	while Time.get_ticks_msec() - start < 45000:
 		await get_tree().process_frame

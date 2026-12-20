@@ -8,6 +8,7 @@ const ICE := {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]}
 const GATHER := 2.5     # 接続先の候補を集めてから、まとめて1通で送る
 const CHUNK := 16000    # 大きいデータは分けて送る
 const TIMEOUT := 40.0
+const OPEN_PATH := "taigun-nohata/open"
 
 var _ws: WebSocketPeer
 var _ws_ready := false
@@ -16,6 +17,29 @@ var _links: Array = []   # 直接の道。参加者は1本、部屋を作った�
 var _guests: Array = []  # ホスト: 開通した道(番号-1の順。抜けたら null)
 var _ping := 0.0
 var _buf := PackedByteArray()
+
+
+func find() -> void:
+	close()
+	is_host = false
+	searching = true
+	_open_broker()
+	state = "signaling"
+	status = "空いている部屋をさがしています…"
+
+
+## ブラウザ版の掲示板は過去の分が残らないので、こまめに掲示し直す
+func _open_step(delta: float) -> void:
+	super(minf(delta, 1.0) * (OPEN_EVERY / 3.0))
+
+
+func _announce(text: String) -> bool:
+	if _ws == null or not _subscribed:
+		return false
+	var body := _field(OPEN_PATH)
+	body.append_array(text.to_utf8_buffer())
+	_mqtt_send(0x30, body)
+	return true
 
 
 func host(code: String) -> void:
@@ -100,6 +124,11 @@ func poll(delta: float) -> void:
 		if state == "failed":
 			return
 	_elapsed += delta
+	_open_step(delta)
+	if searching:
+		if _elapsed > 12.0:
+			_fail("空いている部屋がありません。部屋を作るか、少し待ってもう一度押してください")
+		return
 	for link: Dictionary in _links.duplicate():
 		_link_step(link, delta)
 		if state == "failed" or state == "closed" or state == "idle":
@@ -335,7 +364,7 @@ func _read_packets() -> void:
 		_buf = _buf.slice(i + n)
 		if kind == 2:  # CONNACK: 自分あての話題を受け取る
 			var sub := PackedByteArray([0, 1])
-			sub.append_array(_field(_path("h" if is_host else "g")))
+			sub.append_array(_field(OPEN_PATH if searching else _path("h" if is_host else "g")))
 			sub.append(0)
 			_mqtt_send(0x82, sub)
 		elif kind == 9:  # SUBACK
@@ -343,4 +372,4 @@ func _read_packets() -> void:
 		elif kind == 3 and body.size() >= 2:
 			var start := 2 + (body[0] << 8 | body[1])
 			if start <= body.size():
-				_signal_received(unseal(body.slice(start).get_string_from_utf8()))
+				_message(body.slice(start).get_string_from_utf8())

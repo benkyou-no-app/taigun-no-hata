@@ -13,7 +13,7 @@ const Waves := preload("res://waves.gd")
 const Net := preload("res://net.gd")
 const Lockstep := preload("res://lockstep.gd")
 
-const NET_VERSION := 5  # ルールや命令を変えたら増やす
+const NET_VERSION := 6  # ルールや命令を変えたら増やす
 
 var my := 0              # 自分の陣営 (0=蒼, 1=紅)
 var online: Lockstep

@@ -15,11 +15,13 @@ var _box: VBoxContainer
 var _players: Label
 var _start: Button
 var _fill: CheckButton
+var _open: CheckButton
 var _mode := 0
 var _started := false
 
 
 func _ready() -> void:
+	net.tag = str(game.NET_VERSION)
 	var bg: Node2D = load("res://menu_bg.gd").new()
 	bg.setup(game.art)
 	add_child(bg)
@@ -57,7 +59,8 @@ func _ready() -> void:
 	var right := VBoxContainer.new()
 	right.add_theme_constant_override("separation", 6)
 	_columns.add_child(right)
-	_label(right, "― 参加する: 部屋コードを押して入れる ―")
+	_button(right, "コードなしで参加 (空いている部屋に入る)", _find)
+	_label(right, "― または部屋コードを押して入れる ―")
 	_code = LineEdit.new()
 	_code.placeholder_text = "部屋コード"
 	_code.max_length = 11
@@ -149,6 +152,14 @@ func _host(mode: int) -> void:
 	_label(view, code).add_theme_font_size_override("font_size", 48)
 	_button(view, "コードをコピー", _copy.bind(code))
 	_players = _label(view, "")
+	_open = CheckButton.new()
+	_open.text = "コードなしで誰でも入れる (知らない人にもIPアドレスが伝わります)"
+	_open.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_open.focus_mode = Control.FOCUS_NONE
+	_open.button_pressed = true
+	_open.toggled.connect(func(on: bool) -> void: net.open = on)
+	net.open = true
+	view.add_child(_open)
 	_fill = CheckButton.new()
 	_fill.text = "足りない国はコンピューターにして、4国で戦う"
 	_fill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -157,6 +168,11 @@ func _host(mode: int) -> void:
 	_start = _button(view, "この人数で始める", _start_game)
 	_start.disabled = true
 	_label(view, "ブラウザ版はブラウザ版(スマホ・PC)どうし、Windows版はWindows版どうしで遊べます")
+
+
+func _find() -> void:
+	net.find()
+	_columns.visible = false
 
 
 func _join() -> void:
